@@ -1,0 +1,890 @@
+const STORAGE_KEY = 'presupuesto-henrricson-db-v1';
+
+const seedData = {
+  materials: [
+    { id: 'm1', code: 'MAT-CBL-001', name: 'Cable de control', category: 'Control', unit: 'm', spec: '12 conductores / 600 V', brand: 'Generico', price: 18450, supplier: 'ElectroAndes', region: 'Bogota', updated: '2026-07-18', status: 'Activo' },
+    { id: 'm2', code: 'MAT-PST-014', name: 'Poste de concreto', category: 'Posteria', unit: 'und', spec: '12 m / 510 daN', brand: 'Concretos Nacionales', price: 1240000, supplier: 'Postes del Centro', region: 'Bogota', updated: '2026-07-20', status: 'Activo' },
+    { id: 'm3', code: 'MAT-PAT-008', name: 'Cable cobre desnudo', category: 'Puesta a tierra', unit: 'm', spec: '35 mm2', brand: 'Generico', price: 31800, supplier: 'CobreCol', region: 'Medellin', updated: '2026-07-17', status: 'Activo' },
+    { id: 'm4', code: 'MAT-AIS-022', name: 'Aislador polimerico', category: 'Aislamiento', unit: 'und', spec: '15 kV / suspension', brand: 'Aislantes Andinos', price: 146000, supplier: 'ElectroAndes', region: 'Bogota', updated: '2026-06-08', status: 'Revisar precio' },
+    { id: 'm5', code: 'MAT-INT-101', name: 'Interruptor de alta tension', category: 'Proteccion AT', unit: 'und', spec: '115 kV / 2000 A', brand: 'Marca de referencia', price: 285000000, supplier: 'Proveedor especializado', region: 'Nacional', updated: '2026-07-14', status: 'Activo' },
+    { id: 'm6', code: 'MAT-CEL-054', name: 'Celda de media tension', category: 'Proteccion MT', unit: 'und', spec: '15 kV / metal clad', brand: 'Marca de referencia', price: 18500000, supplier: 'Proveedor especializado', region: 'Nacional', updated: '2026-07-12', status: 'Activo' },
+    { id: 'm7', code: 'MAT-CON-003', name: 'Concreto estructural', category: 'Obra civil', unit: 'm3', spec: '3000 psi', brand: 'Planta local', price: 520000, supplier: 'Concretos del Valle', region: 'Cali', updated: '2026-07-19', status: 'Activo' }
+  ],
+  labor: [
+    { id: 'l1', code: 'MO-ING-001', name: 'Ingeniero electricista', category: 'Ingenieria', unit: 'hora', rate: 95000, performance: 1, region: 'Nacional', updated: '2026-07-10', status: 'Activo' },
+    { id: 'l2', code: 'MO-TEC-002', name: 'Tecnico electricista', category: 'Montaje', unit: 'hora', rate: 42000, performance: 1, region: 'Nacional', updated: '2026-07-10', status: 'Activo' },
+    { id: 'l3', code: 'MO-CUA-003', name: 'Cuadrilla de montaje', category: 'Montaje', unit: 'jornada', rate: 540000, performance: 1, region: 'Nacional', updated: '2026-07-10', status: 'Activo' }
+  ],
+  equipment: [
+    { id: 'e1', code: 'EQ-GRU-001', name: 'Grua movil', category: 'Izaje', unit: 'hora', rate: 185000, capacity: '35 t', mode: 'Alquilado', updated: '2026-07-15', status: 'Activo' },
+    { id: 'e2', code: 'EQ-MEG-002', name: 'Megger de aislamiento', category: 'Pruebas', unit: 'dia', rate: 260000, capacity: '5 kV', mode: 'Propio', updated: '2026-07-08', status: 'Activo' },
+    { id: 'e3', code: 'EQ-RET-003', name: 'Equipo de tensionado', category: 'Conductores', unit: 'dia', rate: 480000, capacity: 'Linea aerea', mode: 'Alquilado', updated: '2026-07-11', status: 'Activo' }
+  ],
+  transport: [
+    { id: 't1', code: 'TR-CAM-001', name: 'Camion plataforma', category: 'Carga', unit: 'viaje', rate: 580000, capacity: '10 t', route: 'Regional', updated: '2026-07-13', status: 'Activo' },
+    { id: 't2', code: 'TR-CBJ-002', name: 'Cama baja', category: 'Carga especial', unit: 'viaje', rate: 1850000, capacity: '35 t', route: 'Nacional', updated: '2026-07-09', status: 'Activo' },
+    { id: 't3', code: 'TR-PER-003', name: 'Transporte de personal', category: 'Personal', unit: 'dia', rate: 310000, capacity: '12 personas', route: 'Local', updated: '2026-07-16', status: 'Activo' }
+  ],
+  substations: [
+    { id: 's1', code: 'SUB-AT-118', name: 'Montaje de interruptor AT', category: 'Equipos AT', unit: 'und', family: 'Alta tension', version: 2, status: 'Aprobado', resources: [{ type: 'materials', id: 'm5', qty: 1 }, { type: 'labor', id: 'l2', qty: 8 }, { type: 'equipment', id: 'e1', qty: 3 }, { type: 'transport', id: 't2', qty: 1 }], updated: '2026-07-14' },
+    { id: 's2', code: 'SUB-MT-022', name: 'Montaje de celda de media tension', category: 'Equipos MT', unit: 'und', family: 'Media tension', version: 3, status: 'Aprobado', resources: [{ type: 'materials', id: 'm6', qty: 1 }, { type: 'labor', id: 'l2', qty: 6 }, { type: 'equipment', id: 'e2', qty: 1 }, { type: 'transport', id: 't1', qty: 1 }], updated: '2026-07-12' },
+    { id: 's3', code: 'SUB-CIV-010', name: 'Cimentacion para transformador', category: 'Obra civil', unit: 'm3', family: 'Obra civil', version: 4, status: 'Aprobado', resources: [{ type: 'materials', id: 'm7', qty: 1 }, { type: 'labor', id: 'l3', qty: 0.4 }, { type: 'equipment', id: 'e1', qty: 1 }, { type: 'transport', id: 't1', qty: 1 }], updated: '2026-07-11' },
+    { id: 's4', code: 'SUB-PRU-006', name: 'Prueba de resistencia de tierra', category: 'Pruebas', unit: 'und', family: 'Pruebas', version: 1, status: 'Aprobado', resources: [{ type: 'labor', id: 'l1', qty: 3 }, { type: 'equipment', id: 'e2', qty: 1 }, { type: 'transport', id: 't3', qty: 1 }], updated: '2026-07-08' }
+  ],
+  lines: [
+    { id: 'a1', code: 'LIN-AT-001', name: 'Montaje de estructura terminal', category: 'Estructuras', unit: 'und', family: 'AT', version: 1, status: 'Aprobado', resources: [{ type: 'materials', id: 'm2', qty: 2 }, { type: 'labor', id: 'l3', qty: 1 }, { type: 'equipment', id: 'e1', qty: 2 }, { type: 'transport', id: 't1', qty: 1 }], updated: '2026-07-13' },
+    { id: 'a2', code: 'LIN-MT-034', name: 'Izaje y montaje de poste', category: 'Posteria', unit: 'und', family: 'MT', version: 3, status: 'Aprobado', resources: [{ type: 'materials', id: 'm2', qty: 1 }, { type: 'materials', id: 'm4', qty: 3 }, { type: 'labor', id: 'l3', qty: 0.5 }, { type: 'equipment', id: 'e1', qty: 1 }, { type: 'transport', id: 't1', qty: 1 }], updated: '2026-07-18' },
+    { id: 'a3', code: 'LIN-BT-012', name: 'Tendido de conductor de red', category: 'Conductores', unit: 'km', family: 'BT', version: 4, status: 'En revision', resources: [{ type: 'materials', id: 'm1', qty: 1000 }, { type: 'labor', id: 'l3', qty: 2 }, { type: 'equipment', id: 'e3', qty: 1 }, { type: 'transport', id: 't1', qty: 1 }], updated: '2026-07-17' },
+    { id: 'a4', code: 'LIN-ESP-007', name: 'Cruce de carretera con permisos', category: 'Cruces especiales', unit: 'und', family: 'MT', version: 1, status: 'Borrador', resources: [{ type: 'labor', id: 'l1', qty: 4 }, { type: 'labor', id: 'l3', qty: 1 }, { type: 'equipment', id: 'e1', qty: 2 }, { type: 'transport', id: 't3', qty: 2 }], updated: '2026-07-16' }
+  ],
+  budgets: [
+    { id: 'b1', code: 'PP-2026-018', name: 'SE Norte - ampliacion bahia', type: 'Subestacion AT', location: 'Bogota', date: '2026-07-22', status: 'En revision', admin: 15, contingency: 5, profit: 5, tax: 19, lines: [{ kind: 'substations', activityId: 's1', qty: 1 }, { kind: 'substations', activityId: 's4', qty: 2 }] },
+    { id: 'b2', code: 'PP-2026-017', name: 'Linea MT La Esperanza', type: 'Linea MT', location: 'Cundinamarca', date: '2026-07-20', status: 'Preliminar', admin: 15, contingency: 5, profit: 5, tax: 19, lines: [{ kind: 'lines', activityId: 'a2', qty: 185 }, { kind: 'lines', activityId: 'a3', qty: 4 }] },
+    { id: 'b3', code: 'PP-2026-011', name: 'Reposicion red BT Centro', type: 'Linea BT', location: 'Medellin', date: '2026-07-08', status: 'Aprobado', admin: 15, contingency: 5, profit: 5, tax: 19, lines: [{ kind: 'lines', activityId: 'a3', qty: 2 }] }
+  ]
+};
+
+const state = {
+  db: loadDb(),
+  currentView: 'dashboard',
+  installPrompt: null
+};
+
+const viewLabels = {
+  dashboard: 'Resumen', budgets: 'Presupuestos', substations: 'Subestaciones / APUs', lines: 'Lineas AT / MT / BT',
+  materials: 'Materiales', labor: 'Mano de obra', equipment: 'Equipos', transport: 'Transporte', prices: 'Actualizar precios', reports: 'Reportes'
+};
+
+const resourceConfig = {
+  materials: { title: 'Materiales', singular: 'material', fields: ['code', 'name', 'category', 'unit', 'spec', 'brand', 'price', 'supplier', 'region', 'status'], search: ['code', 'name', 'category', 'spec', 'brand'] },
+  labor: { title: 'Mano de obra', singular: 'registro de mano de obra', fields: ['code', 'name', 'category', 'unit', 'rate', 'performance', 'region', 'status'], search: ['code', 'name', 'category'] },
+  equipment: { title: 'Equipos', singular: 'equipo', fields: ['code', 'name', 'category', 'unit', 'rate', 'capacity', 'mode', 'status'], search: ['code', 'name', 'category', 'capacity'] },
+  transport: { title: 'Transporte', singular: 'servicio de transporte', fields: ['code', 'name', 'category', 'unit', 'rate', 'capacity', 'route', 'status'], search: ['code', 'name', 'category', 'route'] }
+};
+
+const $ = (selector, parent = document) => parent.querySelector(selector);
+const $$ = (selector, parent = document) => [...parent.querySelectorAll(selector)];
+const money = (value) => new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(Number(value) || 0);
+const number = (value) => new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 }).format(Number(value) || 0);
+const today = () => new Date().toISOString().slice(0, 10);
+const uid = (prefix) => `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`;
+const esc = (value) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#039;', '"': '&quot;' }[char]));
+
+// Prefijos para el codigo (llave primaria) que se genera automaticamente.
+const CODE_PREFIX = { materials: 'MAT', labor: 'MO', equipment: 'EQ', transport: 'TR', substations: 'SUB', lines: 'LIN' };
+
+// Estados posibles de un presupuesto/proyecto.
+const BUDGET_STATUSES = ['Borrador', 'Preliminar', 'En revision', 'Aprobado', 'Enviado', 'Cerrado', 'Anulado'];
+
+// Genera el siguiente codigo unico e inmutable para una coleccion.
+function nextCode(kind) {
+  const prefix = CODE_PREFIX[kind] || 'REG';
+  const list = collection(kind);
+  const re = new RegExp('^' + prefix + '-(?:.*-)?(\\d+)$');
+  let max = 0;
+  list.forEach((item) => { const m = re.exec(item.code || ''); if (m) max = Math.max(max, parseInt(m[1], 10)); });
+  const codes = new Set(list.map((item) => item.code));
+  let n = max + 1;
+  let code = `${prefix}-${String(n).padStart(3, '0')}`;
+  while (codes.has(code)) { n += 1; code = `${prefix}-${String(n).padStart(3, '0')}`; }
+  return code;
+}
+
+function loadDb() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    return saved ? JSON.parse(saved) : structuredClone(seedData);
+  } catch (error) {
+    return structuredClone(seedData);
+  }
+}
+
+function saveDb() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state.db));
+}
+
+function collection(kind) {
+  return state.db[kind] || [];
+}
+
+function resourceById(type, id) {
+  return collection(type).find((item) => item.id === id);
+}
+
+function resourceValue(type, resource) {
+  if (!resource) return 0;
+  return Number(resource.price ?? resource.rate ?? 0);
+}
+
+function activityCollection(kind) {
+  return kind === 'lines' ? state.db.lines : state.db.substations;
+}
+
+function activityById(kind, id) {
+  return activityCollection(kind).find((item) => item.id === id);
+}
+
+function activityCost(kind, activity) {
+  if (!activity) return 0;
+  return activity.resources.reduce((total, resource) => {
+    const item = resourceById(resource.type, resource.id);
+    return total + resourceValue(resource.type, item) * Number(resource.qty || 0);
+  }, 0);
+}
+
+function budgetCost(budget) {
+  const direct = budget.lines.reduce((total, line) => total + activityCost(line.kind, activityById(line.kind, line.activityId)) * Number(line.qty || 0), 0);
+  const admin = direct * (Number(budget.admin) || 0) / 100;
+  const contingency = direct * (Number(budget.contingency) || 0) / 100;
+  const profit = direct * (Number(budget.profit) || 0) / 100;
+  const subtotal = direct + admin + contingency + profit;
+  // El IVA aplica solo sobre la Utilidad (U de AIU), no sobre todo el subtotal.
+  const tax = profit * (Number(budget.tax) || 0) / 100;
+  return { direct, admin, contingency, profit, subtotal, tax, total: subtotal + tax };
+}
+
+function statusBadge(status) {
+  const map = { Activo: 'badge-green', Aprobado: 'badge-green', 'En revision': 'badge-orange', Preliminar: 'badge-gold', Borrador: '', 'Revisar precio': 'badge-orange', Inactivo: 'badge-red', Anulado: 'badge-red' };
+  return `<span class="badge ${map[status] || ''}">${esc(status)}</span>`;
+}
+
+function toast(message, type = 'success') {
+  const node = document.createElement('div');
+  node.className = `toast ${type}`;
+  node.textContent = message;
+  $('#toast-root').appendChild(node);
+  window.setTimeout(() => node.remove(), 3500);
+}
+
+function setView(view) {
+  state.currentView = view;
+  $$('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
+  $('#breadcrumb-current').textContent = viewLabels[view] || 'Resumen';
+  renderView();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function renderView() {
+  const container = $('#view-container');
+  const views = {
+    dashboard: renderDashboard,
+    budgets: renderBudgets,
+    substations: () => renderActivities('substations'),
+    lines: () => renderActivities('lines'),
+    materials: () => renderCatalog('materials'),
+    labor: () => renderCatalog('labor'),
+    equipment: () => renderCatalog('equipment'),
+    transport: () => renderCatalog('transport'),
+    prices: renderPrices,
+    reports: renderReports
+  };
+  container.innerHTML = (views[state.currentView] || renderDashboard)();
+  bindViewActions();
+}
+
+function renderPageHead(title, description, actions = '') {
+  return `<div class="page-head"><div><h1>${title}</h1><p>${description}</p></div><div class="actions">${actions}</div></div>`;
+}
+
+function renderDashboard() {
+  const activeBudgets = state.db.budgets.filter((budget) => !['Cerrado', 'Anulado'].includes(budget.status)).length;
+  const activeActivities = state.db.substations.filter((item) => item.status === 'Aprobado').length + state.db.lines.filter((item) => item.status === 'Aprobado').length;
+  const resources = Object.keys(resourceConfig).reduce((total, key) => total + collection(key).length, 0);
+  const reviewPrices = Object.keys(resourceConfig).reduce((total, key) => total + collection(key).filter((item) => item.status === 'Revisar precio').length, 0);
+  const recent = state.db.budgets.slice(-4).reverse();
+  return `${renderPageHead('Resumen del sistema', 'Control central de precios, APUs y presupuestos electricos.', '<button class="btn" data-view="materials">Consultar catalogos</button><button class="btn btn-primary" data-action="new-budget">+ Nuevo presupuesto</button>')}
+    <div class="grid grid-4">
+      <div class="card stat"><span class="stat-label">Presupuestos activos</span><strong class="stat-value">${activeBudgets}</strong><span class="stat-note">Proyectos en seguimiento</span></div>
+      <div class="card stat"><span class="stat-label">APUs aprobados</span><strong class="stat-value">${activeActivities}</strong><span class="stat-note">Subestaciones y lineas</span></div>
+      <div class="card stat"><span class="stat-label">Recursos unicos</span><strong class="stat-value">${resources}</strong><span class="stat-note note-good">Sin duplicados de codigo</span></div>
+      <div class="card stat"><span class="stat-label">Precios por revisar</span><strong class="stat-value">${reviewPrices}</strong><span class="stat-note note-warn">Actualizar antes de aprobar</span></div>
+    </div>
+    <div class="split" style="margin-top:18px">
+      <section class="card"><div class="section-head"><h2>Actividad reciente</h2><span class="muted small">Datos guardados localmente</span></div><div class="table-wrap"><table><thead><tr><th>Proyecto</th><th>Tipo</th><th>Estado</th><th class="text-right">Total</th></tr></thead><tbody>${recent.map((budget) => { const costs = budgetCost(budget); return `<tr><td>${esc(budget.name)}</td><td>${esc(budget.type)}</td><td>${statusBadge(budget.status)}</td><td class="text-right">${money(costs.total)}</td></tr>`; }).join('')}</tbody></table></div></section>
+      <section class="card"><div class="section-head"><h2>Salud de la base</h2><span class="badge badge-green">Operativa</span></div><span class="muted small">Recursos con precio vigente</span><div class="progress"><span style="width:${Math.max(20, 100 - reviewPrices * 3)}%"></span></div><div class="section-head"><strong>${Math.max(20, 100 - reviewPrices * 3)}%</strong><span class="muted small">Actualizacion controlada</span></div><hr class="hr"><ul class="list"><li><span><span class="dot"></span>Materiales</span><strong>${state.db.materials.length}</strong></li><li><span><span class="dot dot-orange"></span>APUs de subestaciones</span><strong>${state.db.substations.length}</strong></li><li><span><span class="dot dot-gold"></span>Actividades de lineas</span><strong>${state.db.lines.length}</strong></li></ul></section>
+    </div>`;
+}
+
+function renderCatalog(kind, filter = '', status = 'Todos') {
+  const config = resourceConfig[kind];
+  const term = filter.toLowerCase();
+  const items = collection(kind).filter((item) => {
+    const matchText = config.search.some((field) => String(item[field] || '').toLowerCase().includes(term));
+    const matchStatus = status === 'Todos' || (item.status || '') === status;
+    return matchText && matchStatus;
+  });
+  const priceField = kind === 'materials' ? 'price' : 'rate';
+  const statusOptions = ['Todos', 'Activo', 'Revisar precio', 'Inactivo'].map((option) => `<option ${option === status ? 'selected' : ''}>${option}</option>`).join('');
+  return `${renderPageHead(config.title, `Catalogo unico de ${config.title.toLowerCase()} con control de duplicados e historial.`, `<button class="btn" data-action="export-catalogs-excel">Exportar a Excel</button><button class="btn" data-action="export-data">Respaldo JSON</button><button class="btn btn-primary" data-action="new-resource" data-kind="${kind}">+ Nuevo registro</button>`)}
+    <section class="card"><div class="toolbar"><div class="search-box field-group"><label class="field-label" for="catalog-search">Buscar en ${config.title.toLowerCase()}</label><input class="input" id="catalog-search" data-catalog-search="${kind}" type="search" value="${esc(filter)}" placeholder="Codigo, nombre o especificacion"></div><div class="inline"><div class="field-group"><label class="field-label" for="catalog-status">Estado</label><select class="select" id="catalog-status" data-catalog-status="${kind}">${statusOptions}</select></div><button class="btn" data-action="import-data">Importar JSON</button></div></div>
+    <div class="table-wrap"><table><thead><tr>${catalogHeaders(kind)}</tr></thead><tbody>${items.length ? items.map((item) => catalogRow(kind, item, priceField)).join('') : `<tr><td colspan="8"><div class="empty">No hay registros para esta busqueda.</div></td></tr>`}</tbody></table></div></section>`;
+}
+
+function catalogHeaders(kind) {
+  if (kind === 'materials') return '<th>Codigo</th><th>Material</th><th>Categoria</th><th>Especificacion</th><th>Unidad</th><th>Precio vigente</th><th>Estado</th><th></th>';
+  if (kind === 'labor') return '<th>Codigo</th><th>Cargo / cuadrilla</th><th>Categoria</th><th>Unidad</th><th>Tarifa</th><th>Rendimiento</th><th>Estado</th><th></th>';
+  if (kind === 'equipment') return '<th>Codigo</th><th>Equipo</th><th>Categoria</th><th>Capacidad</th><th>Modalidad</th><th>Tarifa</th><th>Estado</th><th></th>';
+  return '<th>Codigo</th><th>Servicio</th><th>Categoria</th><th>Capacidad</th><th>Ruta</th><th>Tarifa</th><th>Estado</th><th></th>';
+}
+
+function catalogRow(kind, item, priceField) {
+  const edit = `<button class="table-action" data-action="edit-resource" data-kind="${kind}" data-id="${item.id}">Editar</button>`;
+  const toggle = `<button class="table-action" data-action="toggle-resource" data-kind="${kind}" data-id="${item.id}">${item.status === 'Inactivo' ? 'Activar' : 'Inactivar'}</button>`;
+  if (kind === 'materials') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong><br><span class="muted small">${esc(item.brand || '')}</span></td><td>${esc(item.category)}</td><td>${esc(item.spec)}</td><td>${esc(item.unit)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
+  if (kind === 'labor') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.unit)}</td><td>${money(item[priceField])}</td><td>${number(item.performance)}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
+  if (kind === 'equipment') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.capacity)}</td><td>${esc(item.mode)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
+  return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.capacity)}</td><td>${esc(item.route)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
+}
+
+function renderActivities(kind, filter = '', status = 'Todos') {
+  const isLines = kind === 'lines';
+  const title = isLines ? 'Actividades de lineas AT / MT / BT' : 'Actividades de subestaciones / APUs';
+  const description = isLines ? 'Actividades para construccion, ampliacion, mantenimiento y reparacion de lineas.' : 'Biblioteca de actividades de subestaciones conectada a los catalogos maestros.';
+  const term = filter.toLowerCase();
+  const list = activityCollection(kind).filter((item) => {
+    const matchText = `${item.code} ${item.name} ${item.category} ${item.family}`.toLowerCase().includes(term);
+    const matchStatus = status === 'Todos' || (item.status || '') === status;
+    return matchText && matchStatus;
+  });
+  const statusOptions = ['Todos', 'Borrador', 'En revision', 'Aprobado', 'Obsoleto'].map((option) => `<option ${option === status ? 'selected' : ''}>${option}</option>`).join('');
+  const templates = isLines ? [
+    ['Linea AT nueva', 'AT', 'Estructuras, conductores, puesta a tierra, cruces y pruebas.', 'template'],
+    ['Linea MT nueva', 'MT', 'Posteria, crucetas, aisladores, retenidas y protecciones.', 'template orange'],
+    ['Red BT nueva', 'BT', 'Conductores, acometidas, tableros, medicion y alumbrado.', 'template gold']
+  ] : [
+    ['Subestacion nueva', 'AT / MT', 'Obras civiles, equipos, montaje, control, protecciones y pruebas.', 'template'],
+    ['Ampliacion de bahia', 'AT / MT', 'Interconexion, barras, equipos, protecciones y puesta en servicio.', 'template orange'],
+    ['Mantenimiento', 'AT / MT', 'Desmontaje, reparacion, pruebas y energizacion controlada.', 'template gold']
+  ];
+  return `${renderPageHead(title, description, `<button class="btn" data-action="export-data">Exportar datos</button><button class="btn btn-primary" data-action="new-activity" data-kind="${kind}">+ Nueva actividad</button>`)}
+    <div class="grid grid-3">${templates.map((template) => `<div class="card ${template[3]}"><div class="template-head"><h3>${template[0]}</h3><span class="badge">${template[1]}</span></div><p>${template[2]}</p><button class="btn btn-soft" data-action="new-from-template" data-kind="${kind}" data-template="${template[0]}">Usar plantilla →</button></div>`).join('')}</div>
+    <section class="card" style="margin-top:18px"><div class="toolbar"><div><div class="section-head" style="margin-bottom:4px"><h2>${isLines ? 'Actividades de lineas almacenadas' : 'APUs de subestaciones aprobados'}</h2><span class="badge badge-green">${list.length} registros</span></div><span class="muted small">Todos los recursos se seleccionan desde los catalogos unicos.</span></div><div class="inline"><div class="field-group"><label class="field-label" for="activity-status">Estado</label><select class="select" id="activity-status" data-activity-status="${kind}">${statusOptions}</select></div><div class="search-box field-group"><label class="field-label" for="activity-search">Buscar actividad</label><input class="input" id="activity-search" data-activity-search="${kind}" type="search" value="${esc(filter)}" placeholder="Codigo, nombre, familia"></div></div></div><div class="table-wrap"><table><thead><tr><th>Codigo</th><th>Actividad</th><th>Familia</th><th>Unidad</th><th>Recursos</th><th>Valor unitario</th><th>Estado</th><th></th></tr></thead><tbody>${list.length ? list.map((activity) => `<tr><td>${esc(activity.code)}</td><td><strong>${esc(activity.name)}</strong><br><span class="muted small">Version ${activity.version}</span></td><td>${esc(activity.family || activity.category)}</td><td>${esc(activity.unit)}</td><td>${activity.resources.length}</td><td>${money(activityCost(kind, activity))}</td><td>${statusBadge(activity.status)}</td><td><button class="table-action" data-action="edit-activity" data-kind="${kind}" data-id="${activity.id}">Abrir</button></td></tr>`).join('') : `<tr><td colspan="8"><div class="empty">No hay actividades para esta busqueda.</div></td></tr>`}</tbody></table></div></section>`;
+}
+
+function renderBudgets() {
+  return `${renderPageHead('Presupuestos', 'De la estimacion preliminar al presupuesto aprobado.', '<button class="btn" data-action="export-data">Exportar datos</button><button class="btn btn-primary" data-action="new-budget">+ Nuevo presupuesto</button>')}
+    <section class="card"><div class="toolbar"><div><h2 style="margin:0;color:var(--navy);font-size:16px">Proyectos registrados</h2><span class="muted small">Los presupuestos aprobados conservan sus precios historicos.</span></div><div class="inline"><div class="field-group"><label class="field-label" for="budget-status-filter">Estado</label><select class="select" id="budget-status-filter"><option>Todos</option>${BUDGET_STATUSES.map((s) => `<option>${s}</option>`).join('')}</select></div><div class="search-box field-group"><label class="field-label" for="budget-search">Buscar</label><input class="input" id="budget-search" type="search" placeholder="Proyecto, codigo o ubicacion"></div></div></div><div class="table-wrap"><table><thead><tr><th>Codigo</th><th>Proyecto</th><th>Tipo</th><th>Ubicacion</th><th>Fecha</th><th>Estado</th><th class="text-right">Total</th><th></th></tr></thead><tbody>${state.db.budgets.map((budget) => { const costs = budgetCost(budget); const search = esc(`${budget.code} ${budget.name} ${budget.type} ${budget.location}`.toLowerCase()); return `<tr data-status="${esc(budget.status)}" data-search="${search}"><td>${esc(budget.code)}</td><td><strong>${esc(budget.name)}</strong></td><td>${esc(budget.type)}</td><td>${esc(budget.location)}</td><td>${esc(budget.date)}</td><td><select class="select" data-budget-status-select data-id="${budget.id}" style="padding:6px 8px;font-size:11px;min-width:130px">${BUDGET_STATUSES.map((s) => `<option ${s === budget.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td><td class="text-right">${money(costs.total)}</td><td><button class="table-action" data-action="edit-budget" data-id="${budget.id}">Abrir</button> <button class="table-action" data-action="export-budget-excel" data-id="${budget.id}">Excel</button></td></tr>`; }).join('')}</tbody></table></div></section>`;
+}
+
+function renderPrices() {
+  const all = Object.entries(resourceConfig).flatMap(([kind, config]) => collection(kind).map((item) => ({ ...item, kind, title: config.title })));
+  const flagged = all.filter((item) => item.status === 'Revisar precio');
+  return `${renderPageHead('Actualizar precios', 'Precios vigentes, fuentes, cotizaciones e historial de cambios.', '<button class="btn" data-action="export-data">Exportar respaldo</button><button class="btn btn-primary" data-action="import-data">Importar JSON</button>')}
+    <div class="grid grid-3"><div class="card stat"><span class="stat-label">Recursos registrados</span><strong class="stat-value">${all.length}</strong><span class="stat-note">Materiales y servicios</span></div><div class="card stat"><span class="stat-label">Por revisar</span><strong class="stat-value">${flagged.length}</strong><span class="stat-note note-warn">Requieren cotizacion</span></div><div class="card stat"><span class="stat-label">Ultima actualizacion</span><strong class="stat-value" style="font-size:18px">${all.map((item) => item.updated).sort().pop() || '-'}</strong><span class="stat-note">Fecha mas reciente</span></div></div>
+    <section class="card" style="margin-top:18px"><div class="section-head"><h2>Alertas de actualizacion</h2><span class="badge badge-orange">${flagged.length} pendientes</span></div><div class="table-wrap"><table><thead><tr><th>Catalogo</th><th>Recurso</th><th>Precio actual</th><th>Proveedor</th><th>Ultima fecha</th><th>Accion</th></tr></thead><tbody>${flagged.length ? flagged.map((item) => `<tr><td>${esc(item.title)}</td><td><strong>${esc(item.name)}</strong><br><span class="muted small">${esc(item.spec || item.capacity || '')}</span></td><td>${money(item.price ?? item.rate)}</td><td>${esc(item.supplier || item.mode || item.route || '-')}</td><td>${esc(item.updated || '-')}</td><td><button class="table-action" data-action="edit-resource" data-kind="${item.kind}" data-id="${item.id}">Actualizar</button></td></tr>`).join('') : `<tr><td colspan="6"><div class="empty">No hay precios marcados para revision.</div></td></tr>`}</tbody></table></div></section>`;
+}
+
+function renderReports() {
+  const total = state.db.budgets.reduce((sum, budget) => sum + budgetCost(budget).total, 0);
+  return `${renderPageHead('Reportes', 'Informacion lista para revision, compras, cliente y aprobacion.', '<button class="btn btn-primary" data-action="export-data">Descargar respaldo JSON</button>')}
+    <div class="grid grid-3"><div class="card"><h3>Presupuesto detallado</h3><p class="muted small">Capitulos, actividades, cantidades, APUs, costos directos y totales.</p><button class="btn btn-soft" data-action="report-budget">Generar vista</button></div><div class="card"><h3>Consolidado de materiales</h3><p class="muted small">Materiales unicos, cantidades, precios, proveedores y disponibilidad.</p><button class="btn btn-soft" data-view="materials">Consultar catalogo</button></div><div class="card"><h3>Historial de precios</h3><p class="muted small">Cambios por recurso, fecha, region, fuente y usuario.</p><button class="btn btn-soft" data-view="prices">Consultar historial</button></div></div>
+    <section class="card" style="margin-top:18px"><div class="section-head"><h2>Resumen financiero de prueba</h2><span class="muted small">${state.db.budgets.length} presupuestos</span></div><div class="breakdown"><div class="breakdown-row"><span>Total de costos directos</span><strong>${money(state.db.budgets.reduce((sum, budget) => sum + budgetCost(budget).direct, 0))}</strong></div><div class="breakdown-row"><span>Costos indirectos y utilidad</span><strong>${money(state.db.budgets.reduce((sum, budget) => sum + budgetCost(budget).admin + budgetCost(budget).contingency + budgetCost(budget).profit, 0))}</strong></div><div class="total-row"><strong>Valor total de prueba</strong><strong>${money(total)}</strong></div></div></section>`;
+}
+
+function openModal(title, body, onSubmit) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><h2 id="modal-title">${title}</h2><button class="modal-close" data-action="close-modal" aria-label="Cerrar">×</button></div><div class="modal-body">${body}</div></div>`;
+  root.hidden = false;
+  const form = $('form', root);
+  if (form && onSubmit) form.addEventListener('submit', (event) => { event.preventDefault(); onSubmit(new FormData(form), form); });
+  const first = $('input,select,textarea,button', root);
+  if (first) first.focus();
+}
+
+function closeModal() {
+  const root = $('#modal-root');
+  root.hidden = true;
+  root.innerHTML = '';
+}
+
+function fieldHtml(label, name, value = '', type = 'text', required = false, extra = '') {
+  return `<div class="field-group"><label class="field-label" for="field-${name}">${label}${required ? ' *' : ''}</label><input class="input" id="field-${name}" name="${name}" type="${type}" value="${esc(value)}" ${required ? 'required' : ''} ${extra}></div>`;
+}
+
+// Campo de solo lectura para la llave primaria (codigo). No se envia en el form
+// (los inputs disabled no se serializan); el codigo se asigna en el submit.
+function codeField(kind, item) {
+  const value = item && item.id ? item.code : nextCode(kind);
+  const note = item && item.id ? 'Llave primaria - no editable' : 'Se asigna automaticamente';
+  return `<div class="field-group"><label class="field-label">Codigo (${note})</label><input class="input" type="text" value="${esc(value)}" disabled style="background:var(--soft-blue);color:var(--muted);font-weight:700"></div>`;
+}
+
+function selectHtml(label, name, value, options, required = false) {
+  return `<div class="field-group"><label class="field-label" for="field-${name}">${label}${required ? ' *' : ''}</label><select class="select" id="field-${name}" name="${name}" ${required ? 'required' : ''}>${options.map((option) => `<option value="${esc(option)}" ${String(value) === String(option) ? 'selected' : ''}>${esc(option)}</option>`).join('')}</select></div>`;
+}
+
+function resourceForm(kind, item = {}) {
+  const common = `<div class="form-grid">${codeField(kind, item)}${fieldHtml('Nombre', 'name', item.name || '', 'text', true)}${fieldHtml('Categoria', 'category', item.category || '', 'text', true)}${selectHtml('Unidad', 'unit', item.unit || 'und', ['und', 'm', 'm2', 'm3', 'kg', 'hora', 'dia', 'jornada', 'viaje', 'km', 'lote'], true)}`;
+  let specific = '';
+  if (kind === 'materials') specific = `${fieldHtml('Especificacion tecnica', 'spec', item.spec || '', 'text', true)}${fieldHtml('Marca / referencia', 'brand', item.brand || '')}${fieldHtml('Precio vigente', 'price', item.price || 0, 'number', true, 'min="0" step="0.01"')}${fieldHtml('Proveedor', 'supplier', item.supplier || '')}${fieldHtml('Region', 'region', item.region || '')}`;
+  if (kind === 'labor') specific = `${fieldHtml('Tarifa / costo', 'rate', item.rate || 0, 'number', true, 'min="0" step="0.01"')}${fieldHtml('Rendimiento', 'performance', item.performance || 1, 'number', true, 'min="0.01" step="0.01"')}${fieldHtml('Region', 'region', item.region || '')}`;
+  if (kind === 'equipment') specific = `${fieldHtml('Tarifa / costo', 'rate', item.rate || 0, 'number', true, 'min="0" step="0.01"')}${fieldHtml('Capacidad', 'capacity', item.capacity || '')}${selectHtml('Modalidad', 'mode', item.mode || 'Alquilado', ['Propio', 'Alquilado', 'Subcontratado', 'Incluido'])}`;
+  if (kind === 'transport') specific = `${fieldHtml('Tarifa / costo', 'rate', item.rate || 0, 'number', true, 'min="0" step="0.01"')}${fieldHtml('Capacidad', 'capacity', item.capacity || '')}${fieldHtml('Ruta / zona', 'route', item.route || '')}`;
+  const status = selectHtml('Estado', 'status', item.status || 'Activo', ['Activo', 'Revisar precio', 'Inactivo']);
+  return `<form>${common}${specific}${status}</div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar registro</button></div></form>`;
+}
+
+function openResourceModal(kind, id = null) {
+  const item = id ? collection(kind).find((resource) => resource.id === id) : {};
+  const config = resourceConfig[kind];
+  openModal(`${id ? 'Editar' : 'Nuevo'} ${config.singular}`, resourceForm(kind, item), (formData) => {
+    const data = Object.fromEntries(formData.entries());
+    const similar = collection(kind).find((resource) => resource.id !== id && (resource.name || '').toLowerCase() === data.name.toLowerCase() && (resource.spec || '') === (data.spec || ''));
+    if (similar) return toast('No se puede guardar: ya existe un registro con el mismo nombre y especificacion.', 'warn');
+    const numeric = ['price', 'rate', 'performance'];
+    numeric.forEach((field) => { if (data[field] !== undefined) data[field] = Number(data[field]); });
+    data.id = id || uid(kind.slice(0, 2));
+    data.code = id ? item.code : nextCode(kind); // llave primaria: se conserva al editar, se genera al crear
+    data.updated = today();
+    if (id) {
+      const index = collection(kind).findIndex((resource) => resource.id === id);
+      state.db[kind][index] = { ...state.db[kind][index], ...data };
+    } else state.db[kind].push(data);
+    saveDb(); closeModal(); renderView(); toast(id ? 'Registro actualizado.' : 'Registro creado correctamente.');
+  });
+}
+
+const RESOURCE_TYPE_LABELS = { materials: 'Material', labor: 'Mano de obra', equipment: 'Equipo', transport: 'Transporte' };
+
+function resourceTypeOptions(selectedType) {
+  return Object.entries(RESOURCE_TYPE_LABELS).map(([value, label]) => `<option value="${value}" ${value === selectedType ? 'selected' : ''}>${label}</option>`).join('');
+}
+
+function resourceItemOptions(type, selectedId) {
+  const list = collection(type).filter((item) => item.status !== 'Inactivo' || item.id === selectedId);
+  return `<option value="">Selecciona ${RESOURCE_TYPE_LABELS[type].toLowerCase()}</option>${list.map((item) => `<option value="${item.id}" ${item.id === selectedId ? 'selected' : ''}>${esc(item.code)} - ${esc(item.name)}</option>`).join('')}`;
+}
+
+function activityResourceRow(resource = {}) {
+  const type = resource.type || 'materials';
+  return `<div class="resource-row" data-resource-row><select class="select" data-resource-type>${resourceTypeOptions(type)}</select><select class="select" data-resource-item>${resourceItemOptions(type, resource.id || '')}</select><input class="input" type="number" min="0" step="0.01" value="${resource.qty ?? ''}" placeholder="Cantidad" data-resource-qty><button type="button" class="remove-row" data-action="remove-resource-row" title="Quitar recurso">×</button></div>`;
+}
+
+function activityResourceRows(activity = {}) {
+  const resources = activity.resources && activity.resources.length ? activity.resources : [{}];
+  return resources.map((resource) => activityResourceRow(resource)).join('');
+}
+
+function wireResourceRows(root) {
+  const container = $('#resource-rows', root);
+  if (!container) return;
+  container.addEventListener('change', (event) => {
+    if (!event.target.matches('[data-resource-type]')) return;
+    const row = event.target.closest('[data-resource-row]');
+    $('[data-resource-item]', row).innerHTML = resourceItemOptions(event.target.value, '');
+  });
+  container.addEventListener('click', (event) => {
+    if (!event.target.matches('[data-action="remove-resource-row"]')) return;
+    const rows = $$('[data-resource-row]', container);
+    if (rows.length <= 1) return toast('La actividad debe tener al menos una fila de recurso.', 'warn');
+    event.target.closest('[data-resource-row]').remove();
+  });
+  const addButton = $('[data-action="add-resource-row"]', root);
+  if (addButton) addButton.addEventListener('click', () => container.insertAdjacentHTML('beforeend', activityResourceRow({})));
+}
+
+function activityForm(kind, activity = {}, templateName = '') {
+  const isLines = kind === 'lines';
+  const families = isLines ? ['AT', 'MT', 'BT'] : ['Alta tension', 'Media tension', 'Obra civil', 'Pruebas'];
+  const categories = isLines ? ['Estudios y permisos', 'Posteria', 'Conductores', 'Puesta a tierra', 'Equipos de red', 'Cruces especiales', 'Pruebas y cierre', 'Mantenimiento'] : ['Obra civil', 'Equipos AT', 'Equipos MT', 'Montaje', 'Protecciones', 'Control', 'Pruebas'];
+  return `<form><div class="form-grid">${codeField(kind, activity)}${fieldHtml('Nombre de actividad', 'name', activity.name || templateName || '', 'text', true)}${selectHtml(isLines ? 'Tipo de linea' : 'Familia de subestacion', 'family', activity.family || families[0], families, true)}${selectHtml('Categoria', 'category', activity.category || categories[0], categories, true)}${selectHtml('Unidad', 'unit', activity.unit || 'und', ['und', 'm', 'm2', 'm3', 'kg', 'hora', 'dia', 'km', 'lote'], true)}${selectHtml('Estado', 'status', activity.status || 'Borrador', ['Borrador', 'En revision', 'Aprobado', 'Obsoleto'], true)}<div class="field-group full"><label class="field-label">Recursos vinculados al APU</label><div class="card" style="box-shadow:none;padding:12px;background:var(--soft-blue)"><div id="resource-rows">${activityResourceRows(activity)}</div><button type="button" class="btn btn-small" data-action="add-resource-row">+ Agregar recurso</button></div></div></div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar APU</button></div></form>`;
+}
+
+function openActivityModal(kind, id = null, templateName = '') {
+  const list = activityCollection(kind);
+  const activity = id ? list.find((item) => item.id === id) : {};
+  openModal(`${id ? 'Editar' : 'Nueva'} actividad - ${kind === 'lines' ? 'Lineas' : 'Subestaciones'}`, activityForm(kind, activity, templateName), (formData, form) => {
+    const data = Object.fromEntries(formData.entries());
+    const resources = $$('[data-resource-row]', form).map((row) => ({
+      type: $('[data-resource-type]', row).value,
+      id: $('[data-resource-item]', row).value,
+      qty: Number($('[data-resource-qty]', row).value) || 0
+    })).filter((resource) => resource.id);
+    const code = id ? activity.code : nextCode(kind); // llave primaria inmutable
+    const record = { id: id || uid(kind === 'lines' ? 'lin' : 'sub'), code, name: data.name, family: data.family, category: data.category, unit: data.unit, status: data.status, version: id ? (activity.version || 1) + 1 : 1, resources, updated: today() };
+    if (id) state.db[kind][state.db[kind].findIndex((item) => item.id === id)] = record; else state.db[kind].push(record);
+    saveDb(); closeModal(); renderView(); toast(id ? 'APU actualizado y versionado.' : 'Actividad creada correctamente.');
+  });
+  wireResourceRows($('#modal-root'));
+}
+
+function budgetForm(budget = {}) {
+  const allActivities = [...state.db.substations.map((item) => ({ ...item, kind: 'substations', label: `Subestacion - ${item.code} - ${item.name}` })), ...state.db.lines.map((item) => ({ ...item, kind: 'lines', label: `Linea ${item.family} - ${item.code} - ${item.name}` }))];
+  const selected = new Map((budget.lines || []).map((line) => [`${line.kind}:${line.activityId}`, line.qty]));
+  return `<form><div class="form-grid">${fieldHtml('Nombre del proyecto', 'name', budget.name || '', 'text', true)}${fieldHtml('Tipo de proyecto', 'type', budget.type || 'Subestacion AT', 'text', true)}${fieldHtml('Ubicacion', 'location', budget.location || '', 'text', true)}${fieldHtml('Fecha', 'date', budget.date || today(), 'date', true)}${fieldHtml('Administracion (%)', 'admin', budget.admin ?? 15, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Imprevistos (%)', 'contingency', budget.contingency ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Utilidad (%)', 'profit', budget.profit ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('IVA sobre utilidad (%)', 'tax', budget.tax ?? 19, 'number', true, 'min="0" step="0.1"')}${selectHtml('Estado del proyecto', 'status', budget.status || 'Borrador', BUDGET_STATUSES, true)}<div class="field-group full"><label class="field-label">Actividades del presupuesto</label><div class="card" style="box-shadow:none;padding:10px;max-height:260px;overflow:auto">${allActivities.map((activity) => `<label style="display:grid;grid-template-columns:20px minmax(0,1fr) 90px;align-items:center;gap:7px;padding:8px 0;border-bottom:1px solid var(--border);font-size:12px"><input type="checkbox" name="activity" value="${activity.kind}:${activity.id}" ${selected.has(`${activity.kind}:${activity.id}`) ? 'checked' : ''}><span>${esc(activity.label)}<br><small class="muted">${money(activityCost(activity.kind, activity))} / ${esc(activity.unit)}</small></span><input class="input" name="qty-${activity.kind}:${activity.id}" type="number" min="0" step="0.01" value="${selected.get(`${activity.kind}:${activity.id}`) ?? 1}" placeholder="Cantidad"></label>`).join('')}</div></div></div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar presupuesto</button></div></form>`;
+}
+
+function openBudgetModal(id = null) {
+  const budget = id ? state.db.budgets.find((item) => item.id === id) : {};
+  openModal(`${id ? 'Editar' : 'Nuevo'} presupuesto`, budgetForm(budget), (formData, form) => {
+    const data = Object.fromEntries(formData.entries());
+    const lines = [...form.querySelectorAll('input[name="activity"]:checked')].map((input) => { const [kind, activityId] = input.value.split(':'); return { kind, activityId, qty: Number(form.querySelector(`[name="qty-${kind}:${activityId}"]`)?.value) || 1 }; });
+    if (!lines.length) return toast('Selecciona al menos una actividad para el presupuesto.', 'warn');
+    const record = { id: id || uid('budget'), code: budget.code || `PP-${new Date().getFullYear()}-${String(state.db.budgets.length + 1).padStart(3, '0')}`, name: data.name, type: data.type, location: data.location, date: data.date, status: data.status || budget.status || 'Borrador', admin: Number(data.admin) || 0, contingency: Number(data.contingency) || 0, profit: Number(data.profit) || 0, tax: Number(data.tax) || 0, lines };
+    if (id) state.db.budgets[state.db.budgets.findIndex((item) => item.id === id)] = record; else state.db.budgets.push(record);
+    saveDb(); closeModal(); renderView(); toast(id ? 'Presupuesto actualizado.' : 'Presupuesto creado correctamente.');
+  });
+}
+
+function changeBudgetStatus(id, status) {
+  const budget = state.db.budgets.find((item) => item.id === id);
+  if (!budget || budget.status === status) return;
+  budget.status = status;
+  saveDb();
+  renderView();
+  toast(`Estado del proyecto actualizado a "${status}".`);
+}
+
+function exportData() {
+  const blob = new Blob([JSON.stringify(state.db, null, 2)], { type: 'application/json' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = `presupuesto-henrricson-respaldo-${today()}.json`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+  toast('Respaldo descargado.');
+}
+
+// ---------------------------------------------------------------------------
+// EXPORTACION A EXCEL - Libro profesional tipo CONSTRUDATA
+// Genera un .xlsx totalmente diligenciado y enlazado por formulas nativas:
+// PARAMETROS -> tablas maestras -> hojas de APU -> PRESUPUESTO GENERAL -> RESUMEN.
+// Usa xlsx-js-style (fork de SheetJS con estilos). Formato de moneda/porcentaje,
+// bordes, encabezados corporativos, celdas de entrada diferenciadas.
+// ---------------------------------------------------------------------------
+
+const XLS_MONEY = '"$"#,##0';
+const XLS_PCT = '0.0%';
+const XLS_NUM = '#,##0.00';
+const XLS_COLORS = { navy: '17324D', navy2: '214E6B', teal: '218C84', softTeal: 'E6F3F1', input: 'FFF8E7', head: '214E6B', band: 'F5F7F8', line: 'D6E0E6' };
+
+function xlsBorder() {
+  const side = { style: 'thin', color: { rgb: XLS_COLORS.line } };
+  return { top: side, bottom: side, left: side, right: side };
+}
+const XLS_STYLE = {
+  title: { font: { bold: true, sz: 13, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: XLS_COLORS.navy } }, alignment: { horizontal: 'left', vertical: 'center' } },
+  header: { font: { bold: true, sz: 9, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: XLS_COLORS.head } }, alignment: { horizontal: 'center', vertical: 'center', wrapText: true }, border: xlsBorder() },
+  label: { font: { bold: true, color: { rgb: XLS_COLORS.navy } } },
+  cell: { border: xlsBorder(), alignment: { vertical: 'center' } },
+  input: { fill: { fgColor: { rgb: XLS_COLORS.input } }, border: xlsBorder(), alignment: { vertical: 'center' } },
+  total: { font: { bold: true, color: { rgb: XLS_COLORS.navy } }, fill: { fgColor: { rgb: XLS_COLORS.softTeal } }, border: xlsBorder() },
+  grand: { font: { bold: true, sz: 11, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: XLS_COLORS.teal } }, border: xlsBorder() }
+};
+
+function xlsRef(sheetName) {
+  return /^[A-Za-z0-9_]+$/.test(sheetName) ? sheetName : `'${sheetName.replace(/'/g, "''")}'`;
+}
+
+// Construye una hoja a partir de una matriz de "specs" de celda.
+// Cada spec: { v, f, t, z, s }.  null/undefined => celda vacia.
+function xlsSheet(matrix, opts = {}) {
+  const ws = {};
+  let maxCol = 0;
+  matrix.forEach((row, r) => {
+    if (row.length - 1 > maxCol) maxCol = row.length - 1;
+    row.forEach((spec, c) => {
+      if (spec === null || spec === undefined) return;
+      const addr = XLSX.utils.encode_cell({ r, c });
+      const cell = {};
+      if (spec.f !== undefined) {
+        cell.t = spec.t || 'n';
+        cell.f = String(spec.f).replace(/^=/, ''); // SheetJS espera la formula sin '=' inicial
+        if (spec.v !== undefined) cell.v = spec.v;
+      } else {
+        const v = spec.v;
+        cell.t = typeof v === 'number' ? 'n' : 's';
+        cell.v = v === undefined || v === null ? '' : v;
+      }
+      if (spec.z) cell.z = spec.z;
+      if (spec.s) cell.s = spec.s;
+      ws[addr] = cell;
+    });
+  });
+  ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(0, matrix.length - 1), c: Math.max(0, maxCol) } });
+  if (opts.cols) ws['!cols'] = opts.cols;
+  if (opts.merges) ws['!merges'] = opts.merges;
+  if (opts.autofilter) ws['!autofilter'] = { ref: opts.autofilter };
+  if (opts.freeze) ws['!freeze'] = opts.freeze;
+  ws['!margins'] = { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 };
+  return ws;
+}
+
+function buildMasterSheet(title, items, priceField) {
+  const cell = (v, s, z) => ({ v, s, z });
+  const matrix = [
+    [cell(title, XLS_STYLE.title)],
+    [cell('Codigo', XLS_STYLE.header), cell('Descripcion', XLS_STYLE.header), cell('Unidad', XLS_STYLE.header), cell('Precio Unitario', XLS_STYLE.header), cell('Observaciones', XLS_STYLE.header)]
+  ];
+  items.forEach((it) => {
+    matrix.push([
+      cell(it.code || '', XLS_STYLE.cell),
+      cell(it.name || '', XLS_STYLE.cell),
+      cell(it.unit || '', XLS_STYLE.cell),
+      cell(Number(it[priceField] || 0), XLS_STYLE.input, XLS_MONEY),
+      cell(it.spec || it.capacity || it.route || it.supplier || '', XLS_STYLE.cell)
+    ]);
+  });
+  const lastRow = Math.max(2, items.length + 2);
+  return xlsSheet(matrix, {
+    cols: [{ wch: 16 }, { wch: 42 }, { wch: 10 }, { wch: 16 }, { wch: 30 }],
+    merges: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 4 } }],
+    autofilter: `A2:E${lastRow}`,
+    freeze: { xSplit: 0, ySplit: 2, topLeftCell: 'A3' }
+  });
+}
+
+// Devuelve la direccion (1-based) del precio de un recurso en su hoja maestra.
+function masterPriceCell(masterInfo, type, id) {
+  const info = masterInfo[type];
+  const row = info && info.rowById[id];
+  return row ? `${xlsRef(info.sheet)}!$D$${row}` : null;
+}
+function masterDescCell(masterInfo, type, id, col) {
+  const info = masterInfo[type];
+  const row = info && info.rowById[id];
+  return row ? `${xlsRef(info.sheet)}!$${col}$${row}` : null;
+}
+
+function buildApuSheet(entry, masterInfo) {
+  const { activity, kind, index } = entry;
+  const cell = (v, s, z) => ({ v, s, z });
+  const F = (f, s, z, t) => ({ f, s, z, t });
+  const matrix = [
+    [cell(`ANALISIS DE PRECIO UNITARIO No. ${String(index).padStart(2, '0')}`, XLS_STYLE.title)],
+    [cell('Codigo', XLS_STYLE.label), cell(activity.code || '', XLS_STYLE.cell), null, cell('Unidad', XLS_STYLE.label), cell(activity.unit || '', XLS_STYLE.cell)],
+    [cell('Descripcion', XLS_STYLE.label), cell(activity.name || '', XLS_STYLE.cell)],
+    [cell('Capitulo', XLS_STYLE.label), cell(activity.family || activity.category || 'General', XLS_STYLE.cell), null, cell('Rendimiento', XLS_STYLE.label), cell(1, XLS_STYLE.cell, XLS_NUM)],
+    [],
+    [cell('TIPO', XLS_STYLE.header), cell('CODIGO', XLS_STYLE.header), cell('DESCRIPCION', XLS_STYLE.header), cell('UNIDAD', XLS_STYLE.header), cell('CANTIDAD', XLS_STYLE.header), cell('VR. UNITARIO', XLS_STYLE.header), cell('VR. PARCIAL', XLS_STYLE.header)]
+  ];
+  const parcialRows = [];
+  (activity.resources || []).forEach((resource) => {
+    const item = resourceById(resource.type, resource.id);
+    if (!item) return;
+    const priceRef = masterPriceCell(masterInfo, resource.type, resource.id);
+    const descRef = masterDescCell(masterInfo, resource.type, resource.id, 'B');
+    const unitRef = masterDescCell(masterInfo, resource.type, resource.id, 'C');
+    const rowNum = matrix.length + 1; // 1-based Excel row for this resource
+    parcialRows.push(rowNum);
+    matrix.push([
+      cell(RESOURCE_TYPE_LABELS[resource.type] || resource.type, XLS_STYLE.cell),
+      cell(item.code || '', XLS_STYLE.cell),
+      descRef ? F(descRef, XLS_STYLE.cell, undefined, 's') : cell(item.name || '', XLS_STYLE.cell),
+      unitRef ? F(unitRef, XLS_STYLE.cell, undefined, 's') : cell(item.unit || '', XLS_STYLE.cell),
+      cell(Number(resource.qty || 0), XLS_STYLE.input, XLS_NUM),
+      priceRef ? F(priceRef, XLS_STYLE.cell, XLS_MONEY) : cell(resourceValue(resource.type, item), XLS_STYLE.cell, XLS_MONEY),
+      F(`ROUND(E${rowNum}*F${rowNum},0)`, XLS_STYLE.cell, XLS_MONEY)
+    ]);
+  });
+  const first = parcialRows[0];
+  const last = parcialRows[parcialRows.length - 1];
+  const sumFormula = parcialRows.length ? `SUM(G${first}:G${last})` : '0';
+  matrix.push([]);
+  const cdRow = matrix.length + 1;
+  matrix.push([cell('COSTO DIRECTO (Precio unitario)', XLS_STYLE.total), null, null, null, null, null, F(sumFormula, XLS_STYLE.grand, XLS_MONEY)]);
+  entry.puCell = `${xlsRef(entry.sheetName)}!$G$${cdRow}`;
+  return xlsSheet(matrix, {
+    cols: [{ wch: 16 }, { wch: 16 }, { wch: 40 }, { wch: 10 }, { wch: 12 }, { wch: 16 }, { wch: 18 }],
+    merges: [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 6 } },
+      { s: { r: 2, c: 1 }, e: { r: 2, c: 6 } },
+      { s: { r: cdRow - 1, c: 0 }, e: { r: cdRow - 1, c: 5 } }
+    ],
+    freeze: { xSplit: 0, ySplit: 6, topLeftCell: 'A7' }
+  });
+}
+
+function buildPresupuestoSheet(budget, apuList) {
+  const cell = (v, s, z) => ({ v, s, z });
+  const F = (f, s, z) => ({ f, s, z });
+  const matrix = [
+    [cell(`PRESUPUESTO GENERAL - ${budget.name}`, XLS_STYLE.title)],
+    [cell(`Codigo: ${budget.code}    Tipo: ${budget.type}    Ubicacion: ${budget.location}    Fecha: ${budget.date}`, XLS_STYLE.label)],
+    [],
+    [cell('ITEM', XLS_STYLE.header), cell('CODIGO', XLS_STYLE.header), cell('DESCRIPCION', XLS_STYLE.header), cell('UNIDAD', XLS_STYLE.header), cell('CANTIDAD', XLS_STYLE.header), cell('VR. UNITARIO', XLS_STYLE.header), cell('VR. PARCIAL', XLS_STYLE.header)]
+  ];
+  const parcialRows = [];
+  apuList.forEach((entry, i) => {
+    const rowNum = matrix.length + 1;
+    parcialRows.push(rowNum);
+    matrix.push([
+      cell(i + 1, XLS_STYLE.cell),
+      cell(entry.activity.code || '', XLS_STYLE.cell),
+      cell(entry.activity.name || '', XLS_STYLE.cell),
+      cell(entry.activity.unit || '', XLS_STYLE.cell),
+      cell(entry.qty, XLS_STYLE.input, XLS_NUM),
+      F(`=${entry.puCell}`, XLS_STYLE.cell, XLS_MONEY),
+      F(`ROUND(E${rowNum}*F${rowNum},0)`, XLS_STYLE.cell, XLS_MONEY)
+    ]);
+  });
+  const from = parcialRows[0];
+  const to = parcialRows[parcialRows.length - 1];
+  const cdRow = matrix.length + 1;
+  matrix.push([cell('COSTO DIRECTO TOTAL', XLS_STYLE.grand), null, null, null, null, null, F(parcialRows.length ? `SUM(G${from}:G${to})` : '0', XLS_STYLE.grand, XLS_MONEY)]);
+  const directCell = `${xlsRef('PRESUPUESTO GENERAL')}!$G$${cdRow}`;
+  const ws = xlsSheet(matrix, {
+    cols: [{ wch: 8 }, { wch: 16 }, { wch: 46 }, { wch: 10 }, { wch: 12 }, { wch: 16 }, { wch: 18 }],
+    merges: [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 6 } },
+      { s: { r: 1, c: 0 }, e: { r: 1, c: 6 } },
+      { s: { r: cdRow - 1, c: 0 }, e: { r: cdRow - 1, c: 5 } }
+    ],
+    freeze: { xSplit: 0, ySplit: 4, topLeftCell: 'A5' }
+  });
+  return { ws, directCell };
+}
+
+function buildParametrosSheet(budget) {
+  const cell = (v, s, z) => ({ v, s, z });
+  const matrix = [
+    [cell('PARAMETROS DEL PRESUPUESTO', XLS_STYLE.title)],
+    [cell('Modifique los valores; todo el libro se recalcula.', XLS_STYLE.label)],
+    [cell('Concepto', XLS_STYLE.header), cell('Valor', XLS_STYLE.header)],
+    [cell('Administracion (A)', XLS_STYLE.label), cell((Number(budget.admin) || 0) / 100, XLS_STYLE.input, XLS_PCT)],
+    [cell('Imprevistos (I)', XLS_STYLE.label), cell((Number(budget.contingency) || 0) / 100, XLS_STYLE.input, XLS_PCT)],
+    [cell('Utilidad (U)', XLS_STYLE.label), cell((Number(budget.profit) || 0) / 100, XLS_STYLE.input, XLS_PCT)],
+    [cell('IVA sobre la Utilidad', XLS_STYLE.label), cell((Number(budget.tax) || 0) / 100, XLS_STYLE.input, XLS_PCT)]
+  ];
+  const ws = xlsSheet(matrix, {
+    cols: [{ wch: 30 }, { wch: 14 }],
+    merges: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 1 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 1 } }]
+  });
+  return {
+    ws,
+    admin: `${xlsRef('PARAMETROS')}!$B$4`,
+    contingency: `${xlsRef('PARAMETROS')}!$B$5`,
+    profit: `${xlsRef('PARAMETROS')}!$B$6`,
+    tax: `${xlsRef('PARAMETROS')}!$B$7`
+  };
+}
+
+function buildResumenSheet(directCell, paramCells) {
+  const cell = (v, s, z) => ({ v, s, z });
+  const F = (f, s, z) => ({ f, s, z });
+  const D = directCell;
+  const matrix = [
+    [cell('RESUMEN GENERAL DEL PRESUPUESTO', XLS_STYLE.title)],
+    [],
+    [cell('Concepto', XLS_STYLE.header), cell('Valor', XLS_STYLE.header)],
+    [cell('Costo Directo', XLS_STYLE.label), F(`=ROUND(${D},0)`, XLS_STYLE.cell, XLS_MONEY)],
+    [cell('Administracion', XLS_STYLE.label), F(`=ROUND(${D}*${paramCells.admin},0)`, XLS_STYLE.cell, XLS_MONEY)],
+    [cell('Imprevistos', XLS_STYLE.label), F(`=ROUND(${D}*${paramCells.contingency},0)`, XLS_STYLE.cell, XLS_MONEY)],
+    [cell('Utilidad', XLS_STYLE.label), F(`=ROUND(${D}*${paramCells.profit},0)`, XLS_STYLE.cell, XLS_MONEY)],
+    [cell('Subtotal (CD + AIU)', XLS_STYLE.total), F('=B4+B5+B6+B7', XLS_STYLE.total, XLS_MONEY)],
+    [cell('IVA sobre la Utilidad', XLS_STYLE.label), F(`=ROUND(B7*${paramCells.tax},0)`, XLS_STYLE.cell, XLS_MONEY)],
+    [cell('VALOR TOTAL DEL PROYECTO', XLS_STYLE.grand), F('=B8+B9', XLS_STYLE.grand, XLS_MONEY)]
+  ];
+  const ws = xlsSheet(matrix, {
+    cols: [{ wch: 34 }, { wch: 18 }],
+    merges: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 1 } }]
+  });
+  return ws;
+}
+
+function buildBudgetWorkbook(budget) {
+  const apuList = budget.lines
+    .map((line, i) => {
+      const activity = activityById(line.kind, line.activityId);
+      if (!activity) return null;
+      return { activity, kind: line.kind, qty: Number(line.qty || 0), unitCost: activityCost(line.kind, activity), index: i + 1 };
+    })
+    .filter(Boolean);
+
+  // Tablas maestras (catalogo completo) + registro de la fila de cada recurso.
+  const masterDefs = [
+    { type: 'materials', sheet: 'MATERIALES', title: 'TABLA MAESTRA - MATERIALES', price: 'price' },
+    { type: 'labor', sheet: 'MANO DE OBRA', title: 'TABLA MAESTRA - MANO DE OBRA', price: 'rate' },
+    { type: 'equipment', sheet: 'EQUIPOS', title: 'TABLA MAESTRA - EQUIPOS Y HERRAMIENTAS', price: 'rate' },
+    { type: 'transport', sheet: 'TRANSPORTE', title: 'TABLA MAESTRA - TRANSPORTE', price: 'rate' }
+  ];
+  const masterInfo = {};
+  const masterSheets = masterDefs.map((def) => {
+    const items = collection(def.type);
+    const rowById = {};
+    items.forEach((it, idx) => { rowById[it.id] = idx + 3; }); // titulo=1, encabezado=2, datos desde 3
+    masterInfo[def.type] = { sheet: def.sheet, rowById };
+    return { name: def.sheet, ws: buildMasterSheet(def.title, items, def.price) };
+  });
+
+  // Hojas de APU (numeradas) - referencian precios de las tablas maestras.
+  const usedNames = new Set();
+  const apuSheets = apuList.map((entry) => {
+    let name = `APU ${String(entry.index).padStart(2, '0')} - ${entry.activity.code}`.replace(/[:\\/?*[\]]/g, '-').slice(0, 31);
+    while (usedNames.has(name)) name = `${name.slice(0, 28)}-${entry.index}`;
+    usedNames.add(name);
+    entry.sheetName = name;
+    return { name, ws: buildApuSheet(entry, masterInfo) };
+  });
+
+  const presupuesto = buildPresupuestoSheet(budget, apuList);
+  const parametros = buildParametrosSheet(budget);
+  const resumen = buildResumenSheet(presupuesto.directCell, parametros);
+
+  // Ensamblado del libro en orden logico de lectura.
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, parametros.ws, 'PARAMETROS');
+  XLSX.utils.book_append_sheet(wb, presupuesto.ws, 'PRESUPUESTO GENERAL');
+  XLSX.utils.book_append_sheet(wb, resumen, 'RESUMEN GENERAL');
+  masterSheets.forEach((s) => XLSX.utils.book_append_sheet(wb, s.ws, s.name));
+  apuSheets.forEach((s) => XLSX.utils.book_append_sheet(wb, s.ws, s.name));
+  wb.Workbook = wb.Workbook || {};
+  wb.Workbook.Views = [{ RTL: false }];
+  return wb;
+}
+
+function exportBudgetToExcel(id) {
+  const budget = state.db.budgets.find((item) => item.id === id);
+  if (!budget) return toast('No se encontro el presupuesto.', 'warn');
+  if (typeof XLSX === 'undefined') return toast('El generador de Excel no cargo. Recarga la pagina con conexion a internet (se necesita la primera vez).', 'warn');
+  if (!budget.lines.length) return toast('Este presupuesto no tiene actividades para exportar.', 'warn');
+  try {
+    const wb = buildBudgetWorkbook(budget);
+    XLSX.writeFile(wb, `presupuesto-${budget.code}-${today()}.xlsx`);
+    toast('Presupuesto exportado: libro con parametros, APUs y resumen.');
+  } catch (error) {
+    console.error(error);
+    toast('Ocurrio un error al generar el Excel.', 'warn');
+  }
+}
+
+function exportCatalogsToExcel() {
+  if (typeof XLSX === 'undefined') return toast('El generador de Excel no cargo. Recarga la pagina.', 'warn');
+  const defs = [
+    { type: 'materials', sheet: 'MATERIALES', title: 'BASE DE DATOS - MATERIALES', price: 'price' },
+    { type: 'labor', sheet: 'MANO DE OBRA', title: 'BASE DE DATOS - MANO DE OBRA', price: 'rate' },
+    { type: 'equipment', sheet: 'EQUIPOS', title: 'BASE DE DATOS - EQUIPOS Y HERRAMIENTAS', price: 'rate' },
+    { type: 'transport', sheet: 'TRANSPORTE', title: 'BASE DE DATOS - TRANSPORTE', price: 'rate' }
+  ];
+  try {
+    const wb = XLSX.utils.book_new();
+    defs.forEach((def) => {
+      const ws = buildMasterSheet(def.title, collection(def.type), def.price);
+      XLSX.utils.book_append_sheet(wb, ws, def.sheet);
+    });
+    XLSX.writeFile(wb, `catalogos-henrricson-${today()}.xlsx`);
+    toast('Catalogos exportados a Excel.');
+  } catch (error) {
+    console.error(error);
+    toast('Ocurrio un error al generar el Excel.', 'warn');
+  }
+}
+
+function importData() {
+  const input = document.createElement('input');
+  input.type = 'file'; input.accept = 'application/json,.json';
+  input.addEventListener('change', () => {
+    const file = input.files?.[0]; if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const incoming = JSON.parse(reader.result);
+        const required = ['materials', 'labor', 'equipment', 'transport', 'substations', 'lines', 'budgets'];
+        if (!required.every((key) => Array.isArray(incoming[key]))) throw new Error('Estructura invalida');
+        state.db = incoming; saveDb(); renderView(); toast('Respaldo importado correctamente.');
+      } catch (error) { toast('No se pudo importar el archivo.', 'warn'); }
+    };
+    reader.readAsText(file);
+  });
+  input.click();
+}
+
+function refocusInput(container, selector) {
+  const el = $(selector, container);
+  if (el) { el.focus(); const value = el.value; el.value = ''; el.value = value; }
+}
+
+function bindViewActions() {
+  const container = $('#view-container');
+  $$('[data-view]', container).forEach((button) => button.addEventListener('click', () => setView(button.dataset.view)));
+  $$('[data-action]', container).forEach((button) => button.addEventListener('click', () => handleAction(button.dataset.action, button.dataset)));
+
+  // Catalogos: busqueda + filtro de estado combinados.
+  const catalogSearch = $('[data-catalog-search]', container);
+  const catalogStatus = $('[data-catalog-status]', container);
+  const rerenderCatalog = (kind, keepFocus) => {
+    const value = catalogSearch ? catalogSearch.value : '';
+    const status = catalogStatus ? catalogStatus.value : 'Todos';
+    container.innerHTML = renderCatalog(kind, value, status);
+    bindViewActions();
+    if (keepFocus) refocusInput(container, '[data-catalog-search]');
+  };
+  if (catalogSearch) catalogSearch.addEventListener('input', () => rerenderCatalog(catalogSearch.dataset.catalogSearch, true));
+  if (catalogStatus) catalogStatus.addEventListener('change', () => rerenderCatalog(catalogStatus.dataset.catalogStatus, false));
+
+  // Actividades: busqueda + filtro de estado combinados.
+  const activitySearch = $('[data-activity-search]', container);
+  const activityStatus = $('[data-activity-status]', container);
+  const rerenderActivities = (kind, keepFocus) => {
+    const value = activitySearch ? activitySearch.value : '';
+    const status = activityStatus ? activityStatus.value : 'Todos';
+    container.innerHTML = renderActivities(kind, value, status);
+    bindViewActions();
+    if (keepFocus) refocusInput(container, '[data-activity-search]');
+  };
+  if (activitySearch) activitySearch.addEventListener('input', () => rerenderActivities(activitySearch.dataset.activitySearch, true));
+  if (activityStatus) activityStatus.addEventListener('change', () => rerenderActivities(activityStatus.dataset.activityStatus, false));
+
+  // Presupuestos: busqueda + filtro de estado por ocultamiento de filas.
+  const budgetSearch = $('#budget-search', container);
+  const budgetStatus = $('#budget-status-filter', container);
+  const applyBudgetFilter = () => {
+    const text = (budgetSearch ? budgetSearch.value : '').toLowerCase();
+    const status = budgetStatus ? budgetStatus.value : 'Todos';
+    $$('tbody tr', container).forEach((row) => {
+      if (!row.dataset.search) return;
+      const matchText = row.dataset.search.includes(text);
+      const matchStatus = status === 'Todos' || row.dataset.status === status;
+      row.style.display = matchText && matchStatus ? '' : 'none';
+    });
+  };
+  if (budgetSearch) budgetSearch.addEventListener('input', applyBudgetFilter);
+  if (budgetStatus) budgetStatus.addEventListener('change', applyBudgetFilter);
+
+  // Cambio rapido de estado del proyecto desde la propia fila.
+  $$('[data-budget-status-select]', container).forEach((select) => {
+    select.addEventListener('change', () => changeBudgetStatus(select.dataset.id, select.value));
+  });
+}
+
+function handleAction(action, data = {}) {
+  if (action === 'close-modal') return closeModal();
+  if (action === 'new-resource') return openResourceModal(data.kind);
+  if (action === 'edit-resource') return openResourceModal(data.kind, data.id);
+  if (action === 'toggle-resource') {
+    const item = collection(data.kind).find((resource) => resource.id === data.id);
+    if (!item) return;
+    item.status = item.status === 'Inactivo' ? 'Activo' : 'Inactivo'; saveDb(); renderView(); return toast(item.status === 'Activo' ? 'Registro activado.' : 'Registro inactivado.');
+  }
+  if (action === 'new-activity') return openActivityModal(data.kind);
+  if (action === 'new-from-template') return openActivityModal(data.kind, null, data.template);
+  if (action === 'edit-activity') return openActivityModal(data.kind, data.id);
+  if (action === 'new-budget') return openBudgetModal();
+  if (action === 'edit-budget') return openBudgetModal(data.id);
+  if (action === 'export-budget-excel') return exportBudgetToExcel(data.id);
+  if (action === 'export-catalogs-excel') return exportCatalogsToExcel();
+  if (action === 'export-data') return exportData();
+  if (action === 'import-data') return importData();
+  if (action === 'report-budget') { setView('budgets'); return toast('Selecciona un presupuesto para revisar su detalle.'); }
+}
+
+$$('.nav-item').forEach((button) => button.addEventListener('click', () => setView(button.dataset.view)));
+$$('[data-view]').filter((button) => !button.classList.contains('nav-item')).forEach((button) => button.addEventListener('click', () => setView(button.dataset.view)));
+$('#top-actions')?.addEventListener('click', () => {});
+$('#modal-root').addEventListener('click', (event) => {
+  const target = event.target.closest('[data-action]');
+  if (!target) return;
+  handleAction(target.dataset.action, target.dataset);
+});
+$('#install-button').addEventListener('click', async () => {
+  if (!state.installPrompt) return toast('La instalacion se habilita desde el navegador cuando la app esta servida en localhost.', 'warn');
+  state.installPrompt.prompt();
+  await state.installPrompt.userChoice;
+  state.installPrompt = null;
+  $('#install-button').hidden = true;
+});
+window.addEventListener('beforeinstallprompt', (event) => { event.preventDefault(); state.installPrompt = event; $('#install-button').hidden = false; });
+window.addEventListener('appinstalled', () => { toast('Aplicacion instalada.'); $('#install-button').hidden = true; });
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('service-worker.js').catch(() => {}));
+
+renderView();

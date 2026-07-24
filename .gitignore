@@ -1,0 +1,13 @@
+# Temporales de trabajo
+tmp/
+*.log
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+
+# Entornos y dependencias
+__pycache__/
+*.pyc
+.venv/
+node_modules/
