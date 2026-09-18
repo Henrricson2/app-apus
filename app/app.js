@@ -81,13 +81,14 @@ function normalizeActivity(activity) {
 
 const state = {
   db: loadDb(),
+  baseline: null, // copia del último estado sincronizado con el servidor (sirve para calcular qué cambió)
   currentView: 'dashboard',
   installPrompt: null
 };
 
 const viewLabels = {
   dashboard: 'Resumen', budgets: 'Presupuestos', substations: 'Subestaciones / APUs', lines: 'Lineas AT / MT / BT',
-  materials: 'Materiales', labor: 'Mano de obra', equipment: 'Equipos', transport: 'Transporte', prices: 'Actualizar precios', reports: 'Reportes'
+  materials: 'Materiales', labor: 'Mano de obra', equipment: 'Equipos', transport: 'Transporte', prices: 'Actualizar precios', reports: 'Reportes', users: 'Usuarios'
 };
 
 const resourceConfig = {
@@ -126,19 +127,51 @@ function nextCode(kind) {
   return code;
 }
 
+// Guarda enviando el estado base (el último recibido del servidor) y el estado actual.
+// El servidor calcula qué cambió, autoriza cada cambio según el rol y lo aplica de forma atómica.
+let saveChain = Promise.resolve();
+
 function saveDb() {
-  return fetch('/api/state', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(state.db)
-  }).then((response) => {
-    if (!response.ok) throw new Error('No se pudo guardar la base de datos SQLite.');
-    return response.json();
-  }).catch((error) => {
-    console.error(error);
-    toast('No se pudo guardar en la base de datos.', 'warn');
-    throw error;
+  const snapshot = structuredClone(state.db);
+  const send = async () => {
+    try {
+      const data = await Auth.json('/api/state', { method: 'PUT', body: JSON.stringify({ base: state.baseline || {}, state: snapshot }) });
+      state.baseline = snapshot;
+      applyServerAdjustments(data.adjustments);
+      return data;
+    } catch (error) {
+      console.error(error);
+      toast(error.message || 'No se pudo guardar en la base de datos.', 'warn');
+      await reloadFromServer(); // descarta el cambio local rechazado y vuelve al estado real
+      throw error;
+    }
+  };
+  const job = saveChain.then(send);
+  saveChain = job.catch(() => {});
+  return job;
+}
+
+function applyServerAdjustments(adjustments) {
+  const codes = adjustments && adjustments.budgets;
+  if (!codes) return;
+  Object.entries(codes).forEach(([id, code]) => {
+    [state.db, state.baseline].forEach((db) => {
+      const budget = db && db.budgets.find((item) => item.id === id);
+      if (budget) budget.code = code;
+    });
+    toast(`El código del presupuesto se ajustó a ${code} porque el anterior ya existía.`, 'warn');
   });
+  renderView();
+}
+
+async function reloadFromServer() {
+  try {
+    state.db = normalizeDb(await Auth.json(`/api/state?ts=${Date.now()}`, { cache: 'no-store' }));
+    state.baseline = structuredClone(state.db);
+    renderView();
+  } catch (error) {
+    console.error(error);
+  }
 }
 
 function collection(kind) {
@@ -196,7 +229,37 @@ function toast(message, type = 'success') {
   window.setTimeout(() => node.remove(), 3500);
 }
 
+// Permisos (basta uno) para abrir cada vista. Es solo una ayuda visual: el servidor valida cada petición.
+const VIEW_PERMISSIONS = {
+  dashboard: ['summary:read:any', 'summary:read:own'],
+  budgets: ['budgets:read:any', 'budgets:read:own'],
+  substations: ['apu:read'],
+  lines: ['apu:read'],
+  materials: ['catalog:read'],
+  labor: ['catalog:read'],
+  equipment: ['catalog:read'],
+  transport: ['catalog:read'],
+  prices: ['catalog:price:write'],
+  reports: ['summary:read:any', 'summary:read:own'],
+  users: ['users:manage']
+};
+const VIEW_ORDER = ['dashboard', 'budgets', 'substations', 'lines', 'materials', 'labor', 'equipment', 'transport', 'prices', 'reports', 'users'];
+const canOpenView = (view) => Auth.canAny(...(VIEW_PERMISSIONS[view] || []));
+const firstAllowedView = () => VIEW_ORDER.find(canOpenView) || null;
+const ifCan = (permission, html) => (Auth.can(permission) ? html : '');
+const canImport = () => Auth.can('catalog:write') && Auth.can('apu:write') && Auth.can('budgets:update:any');
+const deny = () => toast('No tienes permiso para esta acción.', 'warn');
+
+function canEditBudget(budget) {
+  return Auth.can('budgets:update:any') || (Auth.can('budgets:update:own') && budget.ownerId === Auth.user.id);
+}
+
+function canDeleteBudget(budget) {
+  return Auth.can('budgets:delete:any') || (Auth.can('budgets:delete:own') && budget.ownerId === Auth.user.id);
+}
+
 function setView(view) {
+  if (!canOpenView(view)) return toast('No tienes acceso a esa sección.', 'warn');
   state.currentView = view;
   $$('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
   $('#breadcrumb-current').textContent = viewLabels[view] || 'Resumen';
@@ -206,6 +269,11 @@ function setView(view) {
 
 function renderView() {
   const container = $('#view-container');
+  if (!canOpenView(state.currentView)) state.currentView = firstAllowedView();
+  if (!state.currentView) {
+    container.innerHTML = '<div class="empty">Tu rol no tiene secciones habilitadas. Solicita acceso al administrador.</div>';
+    return;
+  }
   const views = {
     dashboard: renderDashboard,
     budgets: renderBudgets,
@@ -216,23 +284,51 @@ function renderView() {
     equipment: () => renderCatalog('equipment'),
     transport: () => renderCatalog('transport'),
     prices: renderPrices,
-    reports: renderReports
+    reports: renderReports,
+    users: renderUsers
   };
   container.innerHTML = (views[state.currentView] || renderDashboard)();
   bindViewActions();
+  if (state.currentView === 'users') loadUsersView();
 }
 
 function renderPageHead(title, description, actions = '') {
   return `<div class="page-head"><div><h1>${title}</h1><p>${description}</p></div><div class="actions">${actions}</div></div>`;
 }
 
+// El resumen global (catálogos, APUs, alertas de precios) es solo para quien puede ver todo.
+// Los demás usuarios ven únicamente cifras de sus propios presupuestos.
 function renderDashboard() {
+  return Auth.can('summary:read:any') ? renderSystemDashboard() : renderOwnDashboard();
+}
+
+function renderOwnDashboard() {
+  const budgets = state.db.budgets;
+  const totals = budgets.map((budget) => budgetCost(budget).total);
+  const active = budgets.filter((budget) => !['Cerrado', 'Anulado'].includes(budget.status)).length;
+  const recent = budgets.slice(-4).reverse();
+  const byStatus = budgets.reduce((map, budget) => ({ ...map, [budget.status]: (map[budget.status] || 0) + 1 }), {});
+  const newButton = ifCan('budgets:create', '<button class="btn btn-primary" data-action="new-budget">+ Nuevo presupuesto</button>');
+  const empty = `<div class="empty">Aun no has creado presupuestos. ${Auth.can('budgets:create') ? 'Usa "+ Nuevo presupuesto" para empezar.' : ''}</div>`;
+  return `${renderPageHead('Mi resumen', 'Resumen de tus propios presupuestos.', newButton)}
+    <div class="grid grid-3">
+      <div class="card stat"><span class="stat-label">Mis presupuestos</span><strong class="stat-value">${budgets.length}</strong><span class="stat-note">Creados por ti</span></div>
+      <div class="card stat"><span class="stat-label">En seguimiento</span><strong class="stat-value">${active}</strong><span class="stat-note">Sin cerrar ni anular</span></div>
+      <div class="card stat"><span class="stat-label">Valor total</span><strong class="stat-value">${money(totals.reduce((sum, value) => sum + value, 0))}</strong><span class="stat-note">Suma de tus presupuestos</span></div>
+    </div>
+    <div class="split" style="margin-top:18px">
+      <section class="card"><div class="section-head"><h2>Actividad reciente</h2><span class="muted small">Solo tus presupuestos</span></div>${recent.length ? `<div class="table-wrap"><table><thead><tr><th>Proyecto</th><th>Tipo</th><th>Estado</th><th class="text-right">Total</th></tr></thead><tbody>${recent.map((budget) => `<tr><td>${esc(budget.name)}</td><td>${esc(budget.type)}</td><td>${statusBadge(budget.status)}</td><td class="text-right">${money(budgetCost(budget).total)}</td></tr>`).join('')}</tbody></table></div>` : empty}</section>
+      <section class="card"><div class="section-head"><h2>Por estado</h2></div>${budgets.length ? `<ul class="list">${Object.entries(byStatus).map(([status, count]) => `<li><span>${statusBadge(status)}</span><strong>${count}</strong></li>`).join('')}</ul>` : '<div class="empty">Sin datos todavia.</div>'}</section>
+    </div>`;
+}
+
+function renderSystemDashboard() {
   const activeBudgets = state.db.budgets.filter((budget) => !['Cerrado', 'Anulado'].includes(budget.status)).length;
   const activeActivities = state.db.substations.filter((item) => item.status === 'Aprobado').length + state.db.lines.filter((item) => item.status === 'Aprobado').length;
   const resources = Object.keys(resourceConfig).reduce((total, key) => total + collection(key).length, 0);
   const reviewPrices = Object.keys(resourceConfig).reduce((total, key) => total + collection(key).filter((item) => item.status === 'Revisar precio').length, 0);
   const recent = state.db.budgets.slice(-4).reverse();
-  return `${renderPageHead('Resumen del sistema', 'Control central de precios, APUs y presupuestos electricos.', '<button class="btn" data-view="materials">Consultar catalogos</button><button class="btn btn-primary" data-action="new-budget">+ Nuevo presupuesto</button>')}
+  return `${renderPageHead('Resumen del sistema', 'Control central de precios, APUs y presupuestos electricos.', `${ifCan('catalog:read', '<button class="btn" data-view="materials">Consultar catalogos</button>')}${ifCan('budgets:create', '<button class="btn btn-primary" data-action="new-budget">+ Nuevo presupuesto</button>')}`)}
     <div class="grid grid-4">
       <div class="card stat"><span class="stat-label">Presupuestos activos</span><strong class="stat-value">${activeBudgets}</strong><span class="stat-note">Proyectos en seguimiento</span></div>
       <div class="card stat"><span class="stat-label">APUs aprobados</span><strong class="stat-value">${activeActivities}</strong><span class="stat-note">Subestaciones y lineas</span></div>
@@ -255,8 +351,8 @@ function renderCatalog(kind, filter = '', status = 'Todos') {
   });
   const priceField = kind === 'materials' ? 'price' : 'rate';
   const statusOptions = ['Todos', 'Activo', 'Revisar precio', 'Inactivo'].map((option) => `<option ${option === status ? 'selected' : ''}>${option}</option>`).join('');
-  return `${renderPageHead(config.title, `Catalogo unico de ${config.title.toLowerCase()} con control de duplicados e historial.`, `<button class="btn" data-action="export-catalogs-excel">Exportar a Excel</button><button class="btn" data-action="export-data">Respaldo JSON</button><button class="btn btn-primary" data-action="new-resource" data-kind="${kind}">+ Nuevo registro</button>`)}
-    <section class="card"><div class="toolbar"><div class="search-box field-group"><label class="field-label" for="catalog-search">Buscar en ${config.title.toLowerCase()}</label><input class="input" id="catalog-search" data-catalog-search="${kind}" type="search" value="${esc(filter)}" placeholder="Codigo, nombre o especificacion"></div><div class="inline"><div class="field-group"><label class="field-label" for="catalog-status">Estado</label><select class="select" id="catalog-status" data-catalog-status="${kind}">${statusOptions}</select></div><button class="btn" data-action="import-data">Importar JSON</button></div></div>
+  return `${renderPageHead(config.title, `Catalogo unico de ${config.title.toLowerCase()} con control de duplicados e historial.`, `<button class="btn" data-action="export-catalogs-excel">Exportar a Excel</button><button class="btn" data-action="export-data">Respaldo JSON</button>${ifCan('catalog:write', `<button class="btn btn-primary" data-action="new-resource" data-kind="${kind}">+ Nuevo registro</button>`)}`)}
+    <section class="card"><div class="toolbar"><div class="search-box field-group"><label class="field-label" for="catalog-search">Buscar en ${config.title.toLowerCase()}</label><input class="input" id="catalog-search" data-catalog-search="${kind}" type="search" value="${esc(filter)}" placeholder="Codigo, nombre o especificacion"></div><div class="inline"><div class="field-group"><label class="field-label" for="catalog-status">Estado</label><select class="select" id="catalog-status" data-catalog-status="${kind}">${statusOptions}</select></div>${canImport() ? '<button class="btn" data-action="import-data">Importar JSON</button>' : ''}</div></div>
     <div class="table-wrap"><table><thead><tr>${catalogHeaders(kind)}</tr></thead><tbody>${items.length ? items.map((item) => catalogRow(kind, item, priceField)).join('') : `<tr><td colspan="8"><div class="empty">No hay registros para esta busqueda.</div></td></tr>`}</tbody></table></div></section>`;
 }
 
@@ -270,14 +366,17 @@ function catalogHeaders(kind) {
 function catalogRow(kind, item, priceField) {
   const edit = `<button class="table-action" data-action="edit-resource" data-kind="${kind}" data-id="${item.id}">Editar</button>`;
   const toggle = `<button class="table-action" data-action="toggle-resource" data-kind="${kind}" data-id="${item.id}">${item.status === 'Inactivo' ? 'Activar' : 'Inactivar'}</button>`;
-  if (kind === 'materials') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong><br><span class="muted small">${esc(item.brand || '')}</span></td><td>${esc(item.category)}</td><td>${esc(item.spec)}</td><td>${esc(item.unit)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
-  if (kind === 'labor') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.unit)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
-  if (kind === 'equipment') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.capacity)}</td><td>${esc(item.mode)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
-  return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.capacity)}</td><td>${esc(item.route)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
+  const priceOnly = `<button class="table-action" data-action="edit-resource" data-kind="${kind}" data-id="${item.id}">Actualizar precio</button>`;
+  const actions = Auth.can('catalog:write') ? `${edit} ${toggle}` : (Auth.can('catalog:price:write') ? priceOnly : '');
+  if (kind === 'materials') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong><br><span class="muted small">${esc(item.brand || '')}</span></td><td>${esc(item.category)}</td><td>${esc(item.spec)}</td><td>${esc(item.unit)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${actions}</td></tr>`;
+  if (kind === 'labor') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.unit)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${actions}</td></tr>`;
+  if (kind === 'equipment') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.capacity)}</td><td>${esc(item.mode)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${actions}</td></tr>`;
+  return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.capacity)}</td><td>${esc(item.route)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${actions}</td></tr>`;
 }
 
 function renderActivities(kind, filter = '', status = 'Todos') {
   const isLines = kind === 'lines';
+  const canEditApu = Auth.can('apu:write');
   const title = isLines ? 'APUs de lineas AT / MT / BT' : 'APUs de subestaciones';
   const description = isLines ? 'APUs para construccion, ampliacion, mantenimiento y reparacion de lineas.' : 'Biblioteca de actividades de subestaciones conectada a los catalogos maestros.';
   const term = filter.toLowerCase();
@@ -296,20 +395,34 @@ function renderActivities(kind, filter = '', status = 'Todos') {
     ['Ampliacion de bahia', 'AT / MT', 'Interconexion, barras, equipos, protecciones y puesta en servicio.', 'template orange'],
     ['Mantenimiento', 'AT / MT', 'Desmontaje, reparacion, pruebas y energizacion controlada.', 'template gold']
   ];
-  return `${renderPageHead(title, description, `<button class="btn" data-action="export-data">Exportar datos</button><button class="btn btn-primary" data-action="new-activity" data-kind="${kind}">+ Nueva actividad</button>`)}
-    <div class="grid grid-3">${templates.map((template) => `<div class="card ${template[3]}"><div class="template-head"><h3>${template[0]}</h3><span class="badge">${template[1]}</span></div><p>${template[2]}</p><button class="btn btn-soft" data-action="new-from-template" data-kind="${kind}" data-template="${template[0]}">Usar plantilla →</button></div>`).join('')}</div>
-    <section class="card" style="margin-top:18px"><div class="toolbar"><div><div class="section-head" style="margin-bottom:4px"><h2>${isLines ? 'APUs de lineas almacenadas' : 'APUs de subestaciones aprobados'}</h2><span class="badge badge-green">${list.length} registros</span></div><span class="muted small">Todos los recursos se seleccionan desde los catalogos unicos.</span></div><div class="inline"><div class="field-group"><label class="field-label" for="activity-status">Estado</label><select class="select" id="activity-status" data-activity-status="${kind}">${statusOptions}</select></div><div class="search-box field-group"><label class="field-label" for="activity-search">Buscar actividad</label><input class="input" id="activity-search" data-activity-search="${kind}" type="search" value="${esc(filter)}" placeholder="Codigo, nombre, familia"></div></div></div><div class="table-wrap"><table><thead><tr><th>Codigo</th><th>Actividad</th><th>Familia</th><th>Unidad</th><th>Recursos</th><th>Valor unitario</th><th>Estado</th><th></th></tr></thead><tbody>${list.length ? list.map((activity) => `<tr><td>${esc(activity.code)}</td><td><strong>${esc(activity.name)}</strong><br><span class="muted small">Version ${activity.version}</span></td><td>${esc(activity.family || activity.category)}</td><td>${esc(activity.unit)}</td><td>${activity.resources.length}</td><td>${money(activityCost(kind, activity))}</td><td>${statusBadge(activity.status)}</td><td><button class="table-action" data-action="edit-activity" data-kind="${kind}" data-id="${activity.id}">Abrir</button></td></tr>`).join('') : `<tr><td colspan="8"><div class="empty">No hay actividades para esta busqueda.</div></td></tr>`}</tbody></table></div></section>`;
+  return `${renderPageHead(title, description, `<button class="btn" data-action="export-data">Exportar datos</button>${canEditApu ? `<button class="btn btn-primary" data-action="new-activity" data-kind="${kind}">+ Nueva actividad</button>` : ''}`)}
+    ${canEditApu ? `<div class="grid grid-3">${templates.map((template) => `<div class="card ${template[3]}"><div class="template-head"><h3>${template[0]}</h3><span class="badge">${template[1]}</span></div><p>${template[2]}</p><button class="btn btn-soft" data-action="new-from-template" data-kind="${kind}" data-template="${template[0]}">Usar plantilla →</button></div>`).join('')}</div>` : ''}
+    <section class="card" style="margin-top:18px"><div class="toolbar"><div><div class="section-head" style="margin-bottom:4px"><h2>${isLines ? 'APUs de lineas almacenadas' : 'APUs de subestaciones aprobados'}</h2><span class="badge badge-green">${list.length} registros</span></div><span class="muted small">Todos los recursos se seleccionan desde los catalogos unicos.</span></div><div class="inline"><div class="field-group"><label class="field-label" for="activity-status">Estado</label><select class="select" id="activity-status" data-activity-status="${kind}">${statusOptions}</select></div><div class="search-box field-group"><label class="field-label" for="activity-search">Buscar actividad</label><input class="input" id="activity-search" data-activity-search="${kind}" type="search" value="${esc(filter)}" placeholder="Codigo, nombre, familia"></div></div></div><div class="table-wrap"><table><thead><tr><th>Codigo</th><th>Actividad</th><th>Familia</th><th>Unidad</th><th>Recursos</th><th>Valor unitario</th><th>Estado</th><th></th></tr></thead><tbody>${list.length ? list.map((activity) => `<tr><td>${esc(activity.code)}</td><td><strong>${esc(activity.name)}</strong><br><span class="muted small">Version ${activity.version}</span></td><td>${esc(activity.family || activity.category)}</td><td>${esc(activity.unit)}</td><td>${activity.resources.length}</td><td>${money(activityCost(kind, activity))}</td><td>${statusBadge(activity.status)}</td><td>${canEditApu ? `<button class="table-action" data-action="edit-activity" data-kind="${kind}" data-id="${activity.id}">Abrir</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="8"><div class="empty">No hay actividades para esta busqueda.</div></td></tr>`}</tbody></table></div></section>`;
 }
 
 function renderBudgets() {
-  return `${renderPageHead('Presupuestos', 'De la estimacion preliminar al presupuesto aprobado.', '<button class="btn" data-action="export-data">Exportar datos</button><button class="btn btn-primary" data-action="new-budget">+ Nuevo presupuesto</button>')}
-    <section class="card"><div class="toolbar"><div><h2 style="margin:0;color:var(--navy);font-size:16px">Proyectos registrados</h2><span class="muted small">Los presupuestos aprobados conservan sus precios historicos.</span></div><div class="inline"><div class="field-group"><label class="field-label" for="budget-status-filter">Estado</label><select class="select" id="budget-status-filter"><option>Todos</option>${BUDGET_STATUSES.map((s) => `<option>${s}</option>`).join('')}</select></div><div class="search-box field-group"><label class="field-label" for="budget-search">Buscar</label><input class="input" id="budget-search" type="search" placeholder="Proyecto, codigo o ubicacion"></div></div></div><div class="table-wrap"><table><thead><tr><th>Codigo</th><th>Proyecto</th><th>Tipo</th><th>Ubicacion</th><th>Fecha</th><th>Estado</th><th class="text-right">Total</th><th></th></tr></thead><tbody>${state.db.budgets.map((budget) => { const costs = budgetCost(budget); const search = esc(`${budget.code} ${budget.name} ${budget.type} ${budget.location}`.toLowerCase()); return `<tr data-status="${esc(budget.status)}" data-search="${search}"><td>${esc(budget.code)}</td><td><strong>${esc(budget.name)}</strong></td><td>${esc(budget.type)}</td><td>${esc(budget.location)}</td><td>${esc(budget.date)}</td><td><select class="select" data-budget-status-select data-id="${budget.id}" style="padding:6px 8px;font-size:11px;min-width:130px">${BUDGET_STATUSES.map((s) => `<option ${s === budget.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td><td class="text-right">${money(costs.total)}</td><td><button class="table-action" data-action="edit-budget" data-id="${budget.id}">Abrir</button> <button class="table-action" data-action="export-budget-excel" data-id="${budget.id}">Excel</button></td></tr>`; }).join('')}</tbody></table></div></section>`;
+  const showOwner = Auth.can('budgets:read:any');
+  const description = showOwner ? 'Todos los presupuestos del sistema, con su propietario.' : 'Presupuestos creados por ti. Cada usuario solo ve los suyos.';
+  const columns = showOwner ? 9 : 8;
+  const rows = state.db.budgets.map((budget) => {
+    const costs = budgetCost(budget);
+    const search = esc(`${budget.code} ${budget.name} ${budget.type} ${budget.location} ${budget.ownerName || ''}`.toLowerCase());
+    const editable = canEditBudget(budget);
+    const statusCell = editable
+      ? `<select class="select" data-budget-status-select data-id="${budget.id}" style="padding:6px 8px;font-size:11px;min-width:130px">${BUDGET_STATUSES.map((s) => `<option ${s === budget.status ? 'selected' : ''}>${s}</option>`).join('')}</select>`
+      : statusBadge(budget.status);
+    const actions = `${editable ? `<button class="table-action" data-action="edit-budget" data-id="${budget.id}">Abrir</button> ` : ''}<button class="table-action" data-action="export-budget-excel" data-id="${budget.id}">Excel</button>${canDeleteBudget(budget) ? ` <button class="table-action table-action-danger" data-action="delete-budget" data-id="${budget.id}">Eliminar</button>` : ''}`;
+    return `<tr data-status="${esc(budget.status)}" data-search="${search}"><td>${esc(budget.code)}</td><td><strong>${esc(budget.name)}</strong></td>${showOwner ? `<td>${esc(budget.ownerName || 'Sin propietario')}</td>` : ''}<td>${esc(budget.type)}</td><td>${esc(budget.location)}</td><td>${esc(budget.date)}</td><td>${statusCell}</td><td class="text-right">${money(costs.total)}</td><td>${actions}</td></tr>`;
+  }).join('');
+  const empty = `<tr><td colspan="${columns}"><div class="empty">${showOwner ? 'Aun no hay presupuestos registrados.' : 'Aun no tienes presupuestos. Crea el primero con "+ Nuevo presupuesto".'}</div></td></tr>`;
+  return `${renderPageHead('Presupuestos', description, `<button class="btn" data-action="export-data">Exportar datos</button>${ifCan('budgets:create', '<button class="btn btn-primary" data-action="new-budget">+ Nuevo presupuesto</button>')}`)}
+    <section class="card"><div class="toolbar"><div><h2 style="margin:0;color:var(--navy);font-size:16px">Proyectos registrados</h2><span class="muted small">Los presupuestos aprobados conservan sus precios historicos.</span></div><div class="inline"><div class="field-group"><label class="field-label" for="budget-status-filter">Estado</label><select class="select" id="budget-status-filter"><option>Todos</option>${BUDGET_STATUSES.map((s) => `<option>${s}</option>`).join('')}</select></div><div class="search-box field-group"><label class="field-label" for="budget-search">Buscar</label><input class="input" id="budget-search" type="search" placeholder="Proyecto, codigo o ubicacion"></div></div></div><div class="table-wrap"><table><thead><tr><th>Codigo</th><th>Proyecto</th>${showOwner ? '<th>Propietario</th>' : ''}<th>Tipo</th><th>Ubicacion</th><th>Fecha</th><th>Estado</th><th class="text-right">Total</th><th></th></tr></thead><tbody>${rows || empty}</tbody></table></div></section>`;
 }
 
 function renderPrices() {
   const all = Object.entries(resourceConfig).flatMap(([kind, config]) => collection(kind).map((item) => ({ ...item, kind, title: config.title })));
   const flagged = all.filter((item) => item.status === 'Revisar precio');
-  return `${renderPageHead('Actualizar precios', 'Precios vigentes, fuentes, cotizaciones e historial de cambios.', '<button class="btn" data-action="export-data">Exportar respaldo</button><button class="btn btn-primary" data-action="import-data">Importar JSON</button>')}
+  return `${renderPageHead('Actualizar precios', 'Precios vigentes, fuentes, cotizaciones e historial de cambios.', `<button class="btn" data-action="export-data">Exportar respaldo</button>${canImport() ? '<button class="btn btn-primary" data-action="import-data">Importar JSON</button>' : ''}`)}
     <div class="grid grid-3"><div class="card stat"><span class="stat-label">Recursos registrados</span><strong class="stat-value">${all.length}</strong><span class="stat-note">Materiales y servicios</span></div><div class="card stat"><span class="stat-label">Por revisar</span><strong class="stat-value">${flagged.length}</strong><span class="stat-note note-warn">Requieren cotizacion</span></div><div class="card stat"><span class="stat-label">Ultima actualizacion</span><strong class="stat-value" style="font-size:18px">${all.map((item) => item.updated).sort().pop() || '-'}</strong><span class="stat-note">Fecha mas reciente</span></div></div>
     <section class="card" style="margin-top:18px"><div class="section-head"><h2>Alertas de actualizacion</h2><span class="badge badge-orange">${flagged.length} pendientes</span></div><div class="table-wrap"><table><thead><tr><th>Catalogo</th><th>Recurso</th><th>Precio actual</th><th>Proveedor</th><th>Ultima fecha</th><th>Accion</th></tr></thead><tbody>${flagged.length ? flagged.map((item) => `<tr><td>${esc(item.title)}</td><td><strong>${esc(item.name)}</strong><br><span class="muted small">${esc(item.spec || item.capacity || '')}</span></td><td>${money(item.price ?? item.rate)}</td><td>${esc(item.supplier || item.mode || item.route || '-')}</td><td>${esc(item.updated || '-')}</td><td><button class="table-action" data-action="edit-resource" data-kind="${item.kind}" data-id="${item.id}">Actualizar</button></td></tr>`).join('') : `<tr><td colspan="6"><div class="empty">No hay precios marcados para revision.</div></td></tr>`}</tbody></table></div></section>`;
 }
@@ -317,7 +430,7 @@ function renderPrices() {
 function renderReports() {
   const total = state.db.budgets.reduce((sum, budget) => sum + budgetCost(budget).total, 0);
   return `${renderPageHead('Reportes', 'Informacion lista para revision, compras, cliente y aprobacion.', '<button class="btn btn-primary" data-action="export-data">Descargar respaldo JSON</button>')}
-    <div class="grid grid-3"><div class="card"><h3>Presupuesto detallado</h3><p class="muted small">Capitulos, actividades, cantidades, APUs, costos directos y totales.</p><button class="btn btn-soft" data-action="report-budget">Generar vista</button></div><div class="card"><h3>Consolidado de materiales</h3><p class="muted small">Materiales unicos, cantidades, precios, proveedores y disponibilidad.</p><button class="btn btn-soft" data-view="materials">Consultar catalogo</button></div><div class="card"><h3>Historial de precios</h3><p class="muted small">Cambios por recurso, fecha, region, fuente y usuario.</p><button class="btn btn-soft" data-view="prices">Consultar historial</button></div></div>
+    <div class="grid grid-3"><div class="card"><h3>Presupuesto detallado</h3><p class="muted small">Capitulos, actividades, cantidades, APUs, costos directos y totales.</p><button class="btn btn-soft" data-action="report-budget">Generar vista</button></div><div class="card"><h3>Consolidado de materiales</h3><p class="muted small">Materiales unicos, cantidades, precios, proveedores y disponibilidad.</p><button class="btn btn-soft" data-view="materials">Consultar catalogo</button></div><div class="card"><h3>Historial de precios</h3><p class="muted small">Cambios por recurso, fecha, region, fuente y usuario.</p>${ifCan('catalog:price:write', '<button class="btn btn-soft" data-view="prices">Consultar historial</button>')}</div></div>
     <section class="card" style="margin-top:18px"><div class="section-head"><h2>Resumen financiero de prueba</h2><span class="muted small">${state.db.budgets.length} presupuestos</span></div><div class="breakdown"><div class="breakdown-row"><span>Total de costos directos</span><strong>${money(state.db.budgets.reduce((sum, budget) => sum + budgetCost(budget).direct, 0))}</strong></div><div class="breakdown-row"><span>Costos indirectos y utilidad</span><strong>${money(state.db.budgets.reduce((sum, budget) => sum + budgetCost(budget).admin + budgetCost(budget).contingency + budgetCost(budget).profit, 0))}</strong></div><div class="total-row"><strong>Valor total de prueba</strong><strong>${money(total)}</strong></div></div></section>`;
 }
 
@@ -384,6 +497,23 @@ function openResourceModal(kind, id = null) {
       state.db[kind][index] = kind === 'labor' ? normalizeDb({ labor: [{ ...state.db[kind][index], ...data }] }).labor[0] : { ...state.db[kind][index], ...data };
     } else state.db[kind].push(kind === 'labor' ? normalizeDb({ labor: [data] }).labor[0] : data);
     saveDb(); closeModal(); renderView(); toast(id ? 'Registro actualizado.' : 'Registro creado correctamente.');
+  });
+}
+
+// Formulario reducido: el rol de precios solo modifica el precio/tarifa y la marca "Revisar precio".
+function openPriceModal(kind, id) {
+  const item = collection(kind).find((resource) => resource.id === id);
+  if (!item) return;
+  const priceField = kind === 'materials' ? 'price' : 'rate';
+  const status = item.status === 'Revisar precio' ? 'Revisar precio' : 'Activo';
+  const body = `<form><div class="form-grid"><div class="field-group full"><label class="field-label">Recurso</label><strong>${esc(item.code)} - ${esc(item.name)}</strong><span class="muted small">${esc(item.spec || item.capacity || item.category || '')}</span></div>${fieldHtml(kind === 'materials' ? 'Precio vigente' : 'Tarifa / costo', priceField, item[priceField] ?? 0, 'number', true, 'min="0" step="0.01"')}${selectHtml('Estado', 'status', status, ['Activo', 'Revisar precio'])}</div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar precio</button></div></form>`;
+  openModal(`Actualizar precio - ${resourceConfig[kind].singular}`, body, (formData) => {
+    const value = Number(formData.get(priceField));
+    if (!Number.isFinite(value) || value < 0) return toast('Ingresa un precio valido (cero o mayor).', 'warn');
+    item[priceField] = value;
+    item.status = formData.get('status');
+    item.updated = today();
+    saveDb(); closeModal(); renderView(); toast('Precio actualizado.');
   });
 }
 
@@ -482,7 +612,7 @@ function wireResourceRows(root) {
       picker.innerHTML = resourceItemOptions(type);
       return;
     }
-    fetch(`/api/resources?type=${encodeURIComponent(type)}&q=${encodeURIComponent(term)}`, { cache: 'no-store' })
+    Auth.api(`/api/resources?type=${encodeURIComponent(type)}&q=${encodeURIComponent(term)}`, { cache: 'no-store' })
       .then((response) => response.ok ? response.json() : Promise.reject(new Error('No se pudo buscar el recurso.')))
       .then((items) => {
         picker.innerHTML = `<option value="">${items.length ? `Resultados para "${esc(term)}"` : 'Sin resultados'}</option>${items.map((item) => `<option value="${esc(item.id)}">${esc(item.code)} - ${esc(item.name)}</option>`).join('')}`;
@@ -549,7 +679,7 @@ function openBudgetModal(id = null) {
     const data = Object.fromEntries(formData.entries());
     const lines = [...form.querySelectorAll('input[name="activity"]:checked')].map((input) => { const [kind, activityId] = input.value.split(':'); return { kind, activityId, qty: Number(form.querySelector(`[name="qty-${kind}:${activityId}"]`)?.value) || 1 }; });
     if (!lines.length) return toast('Selecciona al menos una actividad para el presupuesto.', 'warn');
-    const record = { id: id || uid('budget'), code: budget.code || `PP-${new Date().getFullYear()}-${String(state.db.budgets.length + 1).padStart(3, '0')}`, name: data.name, type: data.type, location: data.location, date: data.date, status: data.status || budget.status || 'Borrador', admin: Number(data.admin) || 0, contingency: Number(data.contingency) || 0, profit: Number(data.profit) || 0, tax: Number(data.tax) || 0, lines };
+    const record = { ...(id ? budget : { ownerId: Auth.user.id, ownerName: Auth.user.name }), id: id || uid('budget'), code: budget.code || `PP-${new Date().getFullYear()}-${String(state.db.budgets.length + 1).padStart(3, '0')}`, name: data.name, type: data.type, location: data.location, date: data.date, status: data.status || budget.status || 'Borrador', admin: Number(data.admin) || 0, contingency: Number(data.contingency) || 0, profit: Number(data.profit) || 0, tax: Number(data.tax) || 0, lines };
     if (id) state.db.budgets[state.db.budgets.findIndex((item) => item.id === id)] = record; else state.db.budgets.push(record);
     saveDb(); closeModal(); renderView(); toast(id ? 'Presupuesto actualizado.' : 'Presupuesto creado correctamente.');
   });
@@ -579,9 +709,17 @@ function openBudgetModal(id = null) {
   });
 }
 
+function deleteBudget(id) {
+  const budget = state.db.budgets.find((item) => item.id === id);
+  if (!budget || !canDeleteBudget(budget)) return deny();
+  if (!window.confirm(`¿Eliminar el presupuesto ${budget.code} - ${budget.name}? Esta acción no se puede deshacer.`)) return;
+  state.db.budgets = state.db.budgets.filter((item) => item.id !== id);
+  saveDb(); renderView(); toast('Presupuesto eliminado.');
+}
+
 function changeBudgetStatus(id, status) {
   const budget = state.db.budgets.find((item) => item.id === id);
-  if (!budget || budget.status === status) return;
+  if (!budget || budget.status === status || !canEditBudget(budget)) return;
   budget.status = status;
   saveDb();
   renderView();
@@ -712,6 +850,7 @@ function buildApuSheet(entry, masterInfo) {
     [cell('TIPO', XLS_STYLE.header), cell('CODIGO', XLS_STYLE.header), cell('DESCRIPCION', XLS_STYLE.header), cell('UNIDAD', XLS_STYLE.header), cell('CANTIDAD', XLS_STYLE.header), cell('VR. UNITARIO', XLS_STYLE.header), cell('RENDIMIENTO', XLS_STYLE.header), cell('VR. PARCIAL', XLS_STYLE.header)]
   ];
   const parcialRows = [];
+  entry.rows = [];
   (activity.resources || []).forEach((resource) => {
     const item = resourceById(resource.type, resource.id);
     if (!item) return;
@@ -720,6 +859,7 @@ function buildApuSheet(entry, masterInfo) {
     const unitRef = masterDescCell(masterInfo, resource.type, resource.id, 'C');
     const rowNum = matrix.length + 1; // 1-based Excel row for this resource
     parcialRows.push(rowNum);
+    entry.rows.push({ type: resource.type, id: resource.id, row: rowNum, perf: PERFORMANCE_RESOURCE_TYPES.has(resource.type) });
     matrix.push([
       cell(RESOURCE_TYPE_LABELS[resource.type] || resource.type, XLS_STYLE.cell),
       cell(item.code || '', XLS_STYLE.cell),
@@ -749,40 +889,61 @@ function buildApuSheet(entry, masterInfo) {
   });
 }
 
+// Hoja PRESUPUESTO GENERAL: por cada actividad muestra el valor unitario y el total
+// desglosados en Material, Mano de obra, Equipo y herramientas y Transporte.
+// Los valores unitarios se leen (por formula) de la hoja APU de cada actividad.
+const PRESUPUESTO_TYPES = ['materials', 'labor', 'equipment', 'transport'];
+const PRESUPUESTO_LAST_COL = 13; // columna N
+
 function buildPresupuestoSheet(budget, apuList) {
   const cell = (v, s, z) => ({ v, s, z });
   const F = (f, s, z) => ({ f, s, z });
+  const cols = { unit: ['F', 'G', 'H', 'I'], total: ['J', 'K', 'L', 'M'] };
+  const blankHeader = { v: '', s: XLS_STYLE.header };
   const matrix = [
     [cell(`PRESUPUESTO GENERAL - ${budget.name}`, XLS_STYLE.title)],
     [cell(`Codigo: ${budget.code}    Tipo: ${budget.type}    Ubicacion: ${budget.location}    Fecha: ${budget.date}`, XLS_STYLE.label)],
-    [],
-    [cell('ITEM', XLS_STYLE.header), cell('CODIGO', XLS_STYLE.header), cell('DESCRIPCION', XLS_STYLE.header), cell('UNIDAD', XLS_STYLE.header), cell('CANTIDAD', XLS_STYLE.header), cell('VR. UNITARIO', XLS_STYLE.header), cell('VR. PARCIAL', XLS_STYLE.header)]
+    [blankHeader, blankHeader, blankHeader, blankHeader, blankHeader, cell('VALOR UNITARIO', XLS_STYLE.header), blankHeader, blankHeader, blankHeader, cell('TOTALES', XLS_STYLE.header), blankHeader, blankHeader, blankHeader, blankHeader],
+    ['ITEM', 'CODIGO', 'DESCRIPCION', 'UNIDAD', 'CANTIDAD', 'Material unitario', 'Mano de obra unitario', 'Equipo y herramientas unitario', 'Transporte unitario', 'Material', 'Mano de obra', 'Equipo y herramientas', 'Transporte', 'TOTAL'].map((label) => cell(label, XLS_STYLE.header))
   ];
-  const parcialRows = [];
+  const dataRows = [];
   apuList.forEach((entry, i) => {
     const rowNum = matrix.length + 1;
-    parcialRows.push(rowNum);
+    dataRows.push(rowNum);
+    entry.presRow = rowNum;
+    const sheet = xlsRef(entry.sheetName);
+    const rows = (entry.rows || []).map((line) => line.row);
+    const first = Math.min(...rows);
+    const last = Math.max(...rows);
+    const unit = (type) => (rows.length
+      ? F(`SUMIF(${sheet}!$A$${first}:$A$${last},"${RESOURCE_TYPE_LABELS[type]}",${sheet}!$H$${first}:$H$${last})`, XLS_STYLE.cell, XLS_MONEY)
+      : cell(0, XLS_STYLE.cell, XLS_MONEY));
     matrix.push([
       cell(i + 1, XLS_STYLE.cell),
       cell(entry.activity.code || '', XLS_STYLE.cell),
       cell(entry.activity.name || '', XLS_STYLE.cell),
       cell(entry.activity.unit || '', XLS_STYLE.cell),
       cell(entry.qty, XLS_STYLE.input, XLS_NUM),
-      F(`=${entry.puCell}`, XLS_STYLE.cell, XLS_MONEY),
-      F(`ROUND(E${rowNum}*F${rowNum},0)`, XLS_STYLE.cell, XLS_MONEY)
+      ...PRESUPUESTO_TYPES.map(unit),
+      ...cols.unit.map((unitCol) => F(`ROUND($E${rowNum}*${unitCol}${rowNum},0)`, XLS_STYLE.cell, XLS_MONEY)),
+      F(`SUM(J${rowNum}:M${rowNum})`, XLS_STYLE.total, XLS_MONEY)
     ]);
   });
-  const from = parcialRows[0];
-  const to = parcialRows[parcialRows.length - 1];
+  const from = dataRows[0];
+  const to = dataRows[dataRows.length - 1];
   const cdRow = matrix.length + 1;
-  matrix.push([cell('COSTO DIRECTO TOTAL', XLS_STYLE.grand), null, null, null, null, null, F(parcialRows.length ? `SUM(G${from}:G${to})` : '0', XLS_STYLE.grand, XLS_MONEY)]);
-  const directCell = `${xlsRef('PRESUPUESTO GENERAL')}!$G$${cdRow}`;
+  const sum = (col) => F(dataRows.length ? `SUM(${col}${from}:${col}${to})` : '0', XLS_STYLE.grand, XLS_MONEY);
+  matrix.push([cell('COSTO DIRECTO TOTAL', XLS_STYLE.grand), null, null, null, null, null, null, null, null, ...[...cols.total, 'N'].map(sum)]);
+  const directCell = `${xlsRef('PRESUPUESTO GENERAL')}!$N$${cdRow}`;
   const ws = xlsSheet(matrix, {
-    cols: [{ wch: 8 }, { wch: 16 }, { wch: 46 }, { wch: 10 }, { wch: 12 }, { wch: 16 }, { wch: 18 }],
+    cols: [{ wch: 8 }, { wch: 16 }, { wch: 46 }, { wch: 10 }, { wch: 12 }, { wch: 16 }, { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 18 }],
     merges: [
-      { s: { r: 0, c: 0 }, e: { r: 0, c: 6 } },
-      { s: { r: 1, c: 0 }, e: { r: 1, c: 6 } },
-      { s: { r: cdRow - 1, c: 0 }, e: { r: cdRow - 1, c: 5 } }
+      { s: { r: 0, c: 0 }, e: { r: 0, c: PRESUPUESTO_LAST_COL } },
+      { s: { r: 1, c: 0 }, e: { r: 1, c: PRESUPUESTO_LAST_COL } },
+      { s: { r: 2, c: 0 }, e: { r: 2, c: 4 } },
+      { s: { r: 2, c: 5 }, e: { r: 2, c: 8 } },
+      { s: { r: 2, c: 9 }, e: { r: 2, c: 13 } },
+      { s: { r: cdRow - 1, c: 0 }, e: { r: cdRow - 1, c: 8 } }
     ],
     freeze: { xSplit: 0, ySplit: 4, topLeftCell: 'A5' }
   });
@@ -836,6 +997,98 @@ function buildResumenSheet(directCell, paramCells) {
   return ws;
 }
 
+// Recursos realmente usados por el presupuesto y su cantidad total real:
+// cantidad del recurso en el APU x cantidad de la actividad en el presupuesto.
+// En mano de obra, equipos y transporte la cantidad se divide por el rendimiento,
+// igual que el costo del APU. Un mismo recurso usado en varias actividades se suma.
+function collectBudgetUsage(apuList) {
+  const buckets = { materials: new Map(), labor: new Map(), equipment: new Map(), transport: new Map() };
+  apuList.forEach((entry) => {
+    (entry.activity.resources || []).forEach((resource) => {
+      const bucket = buckets[resource.type];
+      const item = resourceById(resource.type, resource.id);
+      if (!bucket || !item) return;
+      const performance = PERFORMANCE_RESOURCE_TYPES.has(resource.type) ? Number(resource.performance) || 1 : 1;
+      const qty = Number(resource.qty || 0) / performance * entry.qty;
+      const row = bucket.get(item.id) || { item, qty: 0 };
+      row.qty += qty;
+      bucket.set(item.id, row);
+    });
+  });
+  const byCode = (a, b) => String(a.item.code || a.item.name || '').localeCompare(String(b.item.code || b.item.name || ''), 'es', { numeric: true });
+  return Object.fromEntries(Object.entries(buckets).map(([type, bucket]) => [type, [...bucket.values()].sort(byCode)]));
+}
+
+// Para cada recurso, los terminos "cantidad en la hoja APU / rendimiento x cantidad de la actividad"
+// que se suman en la columna Cantidad Total (asi el libro sigue recalculandose si se editan cantidades).
+function buildQuantityTerms(apuList) {
+  const terms = new Map();
+  const presupuesto = xlsRef('PRESUPUESTO GENERAL');
+  apuList.forEach((entry) => {
+    const sheet = xlsRef(entry.sheetName);
+    (entry.rows || []).forEach((line) => {
+      const key = `${line.type}:${line.id}`;
+      const base = line.perf ? `${sheet}!$E$${line.row}/${sheet}!$G$${line.row}` : `${sheet}!$E$${line.row}`;
+      if (!terms.has(key)) terms.set(key, []);
+      terms.get(key).push(`${base}*${presupuesto}!$E$${entry.presRow}`);
+    });
+  });
+  return terms;
+}
+
+const XLS_QTY = '#,##0.00##';
+const XLS_FORMULA_LIMIT = 7500; // Excel admite hasta 8192 caracteres por formula
+
+// Hoja maestra del presupuesto: solo recursos usados, con cantidad total y valor total.
+// Las columnas A-D coinciden con las del catalogo, por lo que los APU siguen leyendo
+// descripcion, unidad y precio desde aqui.
+function buildBudgetMasterSheet(def, rows, quantityTerms) {
+  const cell = (v, s, z) => ({ v, s, z });
+  const F = (f, s, z) => ({ f, s, z });
+  const cols = [{ wch: 16 }, { wch: 42 }, { wch: 10 }, { wch: 16 }, { wch: 16 }, { wch: 18 }, { wch: 30 }];
+  const header = ['Codigo', 'Descripcion', 'Unidad', 'Precio Unitario', 'Cantidad Total', 'Valor Total', 'Observaciones'].map((label) => cell(label, XLS_STYLE.header));
+  const matrix = [[cell(def.title, XLS_STYLE.title)], header];
+  if (!rows.length) {
+    matrix.push([cell('Este presupuesto no utiliza recursos de este tipo.', XLS_STYLE.label)]);
+    return xlsSheet(matrix, { cols, merges: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 6 } }, { s: { r: 2, c: 0 }, e: { r: 2, c: 6 } }], freeze: { xSplit: 0, ySplit: 2, topLeftCell: 'A3' } });
+  }
+  let fixedQuantities = 0;
+  rows.forEach(({ item, qty }) => {
+    const rowNum = matrix.length + 1;
+    const terms = quantityTerms.get(`${def.type}:${item.id}`) || [];
+    const formula = terms.join('+');
+    const linked = terms.length && formula.length <= XLS_FORMULA_LIMIT;
+    if (!linked) fixedQuantities += 1;
+    matrix.push([
+      cell(item.code || '', XLS_STYLE.cell),
+      cell(item.name || '', XLS_STYLE.cell),
+      cell(item.unit || '', XLS_STYLE.cell),
+      cell(Number(item[def.price] || 0), XLS_STYLE.input, XLS_MONEY),
+      linked ? F(formula, XLS_STYLE.cell, XLS_QTY) : cell(qty, XLS_STYLE.cell, XLS_QTY),
+      F(`D${rowNum}*E${rowNum}`, XLS_STYLE.cell, XLS_MONEY),
+      cell(item.spec || item.capacity || item.route || item.supplier || '', XLS_STYLE.cell)
+    ]);
+  });
+  const lastRow = matrix.length;
+  const totalRow = lastRow + 1;
+  matrix.push([cell('TOTAL', XLS_STYLE.grand), null, null, null, null, F(`SUM(F3:F${lastRow})`, XLS_STYLE.grand, XLS_MONEY)]);
+  const notes = [
+    'Solo se listan los recursos utilizados en este presupuesto.',
+    def.price === 'price'
+      ? 'Cantidad Total = cantidad del material en cada APU x cantidad de la actividad en el presupuesto.'
+      : 'Cantidad Total = cantidad en cada APU x cantidad de la actividad, dividida por el rendimiento.',
+    'Valor Total = Precio x Cantidad, sin redondeos intermedios; puede diferir en pesos del Costo Directo.'
+  ];
+  if (fixedQuantities) notes.push(`${fixedQuantities} cantidad(es) se exportan como valor fijo: el recurso aparece en demasiadas actividades para una formula.`);
+  const merges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 6 } }, { s: { r: totalRow - 1, c: 0 }, e: { r: totalRow - 1, c: 4 } }];
+  matrix.push([]);
+  notes.forEach((note) => {
+    merges.push({ s: { r: matrix.length, c: 0 }, e: { r: matrix.length, c: 6 } });
+    matrix.push([cell(note, XLS_STYLE.label)]);
+  });
+  return xlsSheet(matrix, { cols, merges, autofilter: `A2:G${lastRow}`, freeze: { xSplit: 0, ySplit: 2, topLeftCell: 'A3' } });
+}
+
 function buildBudgetWorkbook(budget) {
   const apuList = budget.lines
     .map((line, i) => {
@@ -845,20 +1098,20 @@ function buildBudgetWorkbook(budget) {
     })
     .filter(Boolean);
 
-  // Tablas maestras (catalogo completo) + registro de la fila de cada recurso.
+  // Tablas maestras: SOLO los recursos que usa este presupuesto (no todo el catalogo),
+  // con su cantidad total real. Se registra la fila de cada recurso para enlazar los APU.
   const masterDefs = [
-    { type: 'materials', sheet: 'MATERIALES', title: 'TABLA MAESTRA - MATERIALES', price: 'price' },
-    { type: 'labor', sheet: 'MANO DE OBRA', title: 'TABLA MAESTRA - MANO DE OBRA', price: 'rate' },
-    { type: 'equipment', sheet: 'EQUIPOS', title: 'TABLA MAESTRA - EQUIPOS Y HERRAMIENTAS', price: 'rate' },
-    { type: 'transport', sheet: 'TRANSPORTE', title: 'TABLA MAESTRA - TRANSPORTE', price: 'rate' }
+    { type: 'materials', sheet: 'MATERIALES', title: 'MATERIALES UTILIZADOS EN EL PROYECTO', price: 'price' },
+    { type: 'labor', sheet: 'MANO DE OBRA', title: 'MANO DE OBRA UTILIZADA EN EL PROYECTO', price: 'rate' },
+    { type: 'equipment', sheet: 'EQUIPOS', title: 'EQUIPOS Y HERRAMIENTAS UTILIZADOS EN EL PROYECTO', price: 'rate' },
+    { type: 'transport', sheet: 'TRANSPORTE', title: 'TRANSPORTE UTILIZADO EN EL PROYECTO', price: 'rate' }
   ];
+  const usage = collectBudgetUsage(apuList);
   const masterInfo = {};
-  const masterSheets = masterDefs.map((def) => {
-    const items = collection(def.type);
+  masterDefs.forEach((def) => {
     const rowById = {};
-    items.forEach((it, idx) => { rowById[it.id] = idx + 3; }); // titulo=1, encabezado=2, datos desde 3
+    usage[def.type].forEach((row, idx) => { rowById[row.item.id] = idx + 3; }); // titulo=1, encabezado=2, datos desde 3
     masterInfo[def.type] = { sheet: def.sheet, rowById };
-    return { name: def.sheet, ws: buildMasterSheet(def.title, items, def.price) };
   });
 
   // Hojas de APU (numeradas) - referencian precios de las tablas maestras.
@@ -874,6 +1127,8 @@ function buildBudgetWorkbook(budget) {
   const presupuesto = buildPresupuestoSheet(budget, apuList);
   const parametros = buildParametrosSheet(budget);
   const resumen = buildResumenSheet(presupuesto.directCell, parametros);
+  const quantityTerms = buildQuantityTerms(apuList);
+  const masterSheets = masterDefs.map((def) => ({ name: def.sheet, ws: buildBudgetMasterSheet(def, usage[def.type], quantityTerms) }));
 
   // Ensamblado del libro en orden logico de lectura.
   const wb = XLSX.utils.book_new();
@@ -925,6 +1180,7 @@ function exportCatalogsToExcel() {
 }
 
 function importData() {
+  if (!canImport()) return deny();
   const input = document.createElement('input');
   input.type = 'file'; input.accept = 'application/json,.json';
   input.addEventListener('change', () => {
@@ -1003,18 +1259,27 @@ function bindViewActions() {
 
 function handleAction(action, data = {}) {
   if (action === 'close-modal') return closeModal();
-  if (action === 'new-resource') return openResourceModal(data.kind);
-  if (action === 'edit-resource') return openResourceModal(data.kind, data.id);
+  if (action === 'new-resource') return Auth.can('catalog:write') ? openResourceModal(data.kind) : deny();
+  if (action === 'edit-resource') {
+    if (Auth.can('catalog:write')) return openResourceModal(data.kind, data.id);
+    return Auth.can('catalog:price:write') ? openPriceModal(data.kind, data.id) : deny();
+  }
   if (action === 'toggle-resource') {
+    if (!Auth.can('catalog:write')) return deny();
     const item = collection(data.kind).find((resource) => resource.id === data.id);
     if (!item) return;
     item.status = item.status === 'Inactivo' ? 'Activo' : 'Inactivo'; saveDb(); renderView(); return toast(item.status === 'Activo' ? 'Registro activado.' : 'Registro inactivado.');
   }
-  if (action === 'new-activity') return openActivityModal(data.kind);
-  if (action === 'new-from-template') return openActivityModal(data.kind, null, data.template);
-  if (action === 'edit-activity') return openActivityModal(data.kind, data.id);
-  if (action === 'new-budget') return openBudgetModal();
-  if (action === 'edit-budget') return openBudgetModal(data.id);
+  if (action === 'new-activity') return Auth.can('apu:write') ? openActivityModal(data.kind) : deny();
+  if (action === 'new-from-template') return Auth.can('apu:write') ? openActivityModal(data.kind, null, data.template) : deny();
+  if (action === 'edit-activity') return Auth.can('apu:write') ? openActivityModal(data.kind, data.id) : deny();
+  if (action === 'new-budget') return Auth.can('budgets:create') ? openBudgetModal() : deny();
+  if (action === 'edit-budget') {
+    const target = state.db.budgets.find((item) => item.id === data.id);
+    return target && canEditBudget(target) ? openBudgetModal(data.id) : deny();
+  }
+  if (action === 'delete-budget') return deleteBudget(data.id);
+  if (action.endsWith('-user')) return handleUserAction(action, data);
   if (action === 'export-budget-excel') return exportBudgetToExcel(data.id);
   if (action === 'export-catalogs-excel') return exportCatalogsToExcel();
   if (action === 'export-data') return exportData();
@@ -1041,13 +1306,56 @@ window.addEventListener('beforeinstallprompt', (event) => { event.preventDefault
 window.addEventListener('appinstalled', () => { toast('Aplicacion instalada.'); $('#install-button').hidden = true; });
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('service-worker.js').catch(() => {}));
 
+function initials(name) {
+  return (name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join('') || '?';
+}
+
+// Datos del usuario en la barra superior y opciones del menú según sus permisos.
+function applySession() {
+  const user = Auth.user;
+  $('#user-avatar').textContent = initials(user.name);
+  $('#user-name').textContent = user.name;
+  $('#user-role').textContent = user.roleName;
+  $('#user-chip').title = user.email;
+  $$('[data-perm]').forEach((element) => {
+    element.hidden = !Auth.canAny(...element.dataset.perm.split(' '));
+  });
+  // un grupo de menú sin opciones visibles se oculta completo
+  $$('.nav-group').forEach((group) => {
+    if (group.dataset.perm) return;
+    group.hidden = !$$('.nav-item', group).some((button) => !button.hidden);
+  });
+}
+
+function openPasswordModal() {
+  const body = `<form><div class="form-grid"><div class="field-group full">${fieldHtml('Contraseña actual', 'currentPassword', '', 'password', true, 'autocomplete="current-password"')}</div>${fieldHtml('Contraseña nueva', 'newPassword', '', 'password', true, 'autocomplete="new-password" minlength="10"')}${fieldHtml('Repite la contraseña nueva', 'repeatPassword', '', 'password', true, 'autocomplete="new-password" minlength="10"')}</div><p class="muted small">Mínimo 10 caracteres. Al cambiarla se cierran tus otras sesiones abiertas.</p><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Cambiar contraseña</button></div></form>`;
+  openModal('Cambiar contraseña', body, async (formData) => {
+    if (formData.get('newPassword') !== formData.get('repeatPassword')) return toast('Las contraseñas nuevas no coinciden.', 'warn');
+    try {
+      await Auth.json('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword: formData.get('currentPassword'), newPassword: formData.get('newPassword') }) });
+      closeModal();
+      toast('Contraseña actualizada.');
+    } catch (error) {
+      toast(error.message, 'warn');
+    }
+  });
+}
+
+$('#logout-button').addEventListener('click', () => Auth.logout());
+$('#password-button').addEventListener('click', openPasswordModal);
+
 async function boot() {
   try {
-    const response = await fetch(`/api/state?ts=${Date.now()}`, { cache: 'no-store' });
-    if (!response.ok) throw new Error('La API de base de datos no responde.');
-    const remote = await response.json();
-    const remoteEmpty = !remote.materials.length && !remote.labor.length && !remote.equipment.length && !remote.transport.length && !remote.lines.length && !remote.substations.length && !remote.budgets.length;
-    if (remoteEmpty) {
+    await Auth.load();
+  } catch (error) {
+    return; // sin sesión: Auth ya redirigió a la pantalla de login
+  }
+  applySession();
+  try {
+    const remote = await Auth.json(`/api/state?ts=${Date.now()}`, { cache: 'no-store' });
+    const remoteEmpty = ['materials', 'labor', 'equipment', 'transport', 'lines', 'substations', 'budgets'].every((key) => !remote[key].length);
+    if (remoteEmpty && canImport()) {
+      // Primera ejecución del administrador: carga el respaldo local anterior o los datos de ejemplo.
       let migration = null;
       try {
         const saved = localStorage.getItem(STORAGE_KEY);
@@ -1055,18 +1363,20 @@ async function boot() {
       } catch (error) {
         migration = null;
       }
+      state.baseline = normalizeDb(remote);
       state.db = migration || normalizeDb(structuredClone(seedData));
       await saveDb();
       localStorage.removeItem(STORAGE_KEY);
     } else {
       state.db = normalizeDb(remote);
+      state.baseline = structuredClone(state.db);
     }
-    renderView();
   } catch (error) {
     console.error(error);
-    renderView();
     toast('No se pudo conectar con la base de datos SQLite.', 'warn');
   }
+  const start = firstAllowedView();
+  if (start) setView(start); else renderView();
 }
 
 boot();

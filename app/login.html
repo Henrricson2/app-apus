@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#17324d">
+  <title>Iniciar sesión · Presupuesto Henrricson</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="login-body">
+  <main class="login-shell">
+    <section class="login-card" aria-labelledby="login-title">
+      <div class="login-brand">
+        <div class="brand-mark">PH</div>
+        <div>
+          <strong>Presupuesto</strong>
+          <span>Henrricson</span>
+        </div>
+      </div>
+
+      <h1 id="login-title">Iniciar sesión</h1>
+      <p class="login-lead">Ingresa con tu correo electrónico y tu contraseña.</p>
+
+      <form id="login-form" novalidate>
+        <div class="field-group">
+          <label class="field-label" for="login-email">Correo electrónico</label>
+          <input class="input" id="login-email" name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="login-password">Contraseña</label>
+          <div class="password-field">
+            <input class="input" id="login-password" name="password" type="password" autocomplete="current-password" required>
+            <button type="button" class="password-toggle" id="toggle-password" aria-label="Mostrar contraseña" aria-pressed="false">Mostrar</button>
+          </div>
+        </div>
+        <p class="login-error" id="login-error" role="alert" hidden></p>
+        <button class="btn btn-primary login-submit" id="login-submit" type="submit">Iniciar sesión</button>
+      </form>
+
+      <p class="login-note">El acceso lo asigna el administrador del sistema. Si no tienes cuenta, solicítala a tu administrador.</p>
+    </section>
+  </main>
+  <script src="login.js"></script>
+</body>
+</html>

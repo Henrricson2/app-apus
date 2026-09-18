@@ -11,3 +11,9 @@ __pycache__/
 *.pyc
 .venv/
 node_modules/
+
+# Base de datos operativa: contiene usuarios con hashes de contraseña y presupuestos.
+# Si ya estaba versionada: git rm --cached data/app.db
+data/*.db
+data/*.db-*
+data/backups/

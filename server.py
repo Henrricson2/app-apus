@@ -1,114 +1,157 @@
-"""Adaptador HTTP: autenticación y servicios de dominio viven en backend/."""
+"""Adaptador HTTP: traduce entre http.server y backend/. No contiene reglas de negocio.
+
+- /api/*  -> backend.api.dispatch (autenticación y permisos se validan allí).
+- Archivos estáticos (app/): solo la pantalla de login y sus recursos son públicos;
+  todo lo demás (index.html, app.js, ...) exige una sesión válida.
+"""
 import json
 import os
+import posixpath
+import sys
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
-from backend.auth.permissions import can
-from backend.auth.service import authenticate, create_user, current_user, list_users, logout, update_user
-from backend.catalogs import RESOURCE_TYPES
-from backend.config import APP_DIR
+from backend import config
+from backend.api import dispatch
+from backend.auth.service import current_user, needs_first_admin
 from backend.database import init_database
-from backend.services.resource_service import search_resources
-from backend.services.state_service import read_state, replace_state
+from backend.web import Request
+
+PUBLIC_FILES = {'/login.html', '/login.js', '/styles.css', '/icon.svg', '/manifest.webmanifest', '/service-worker.js', '/favicon.ico'}
+BODY_METHODS = {'POST', 'PUT', 'PATCH'}
+STATE_CHANGING_METHODS = BODY_METHODS | {'DELETE'}
 
 
 class Handler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(APP_DIR), **kwargs)
+    server_version = 'PresupuestoHenrricson'
 
-    def send_json(self, status, value, cookie=None):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(config.APP_DIR), **kwargs)
+
+    # --- utilidades ---------------------------------------------------------------
+    def end_headers(self):
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'same-origin')
+        super().end_headers()
+
+    def session_token(self):
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get('Cookie', ''))
+        except Exception:
+            return None
+        return cookie[config.SESSION_COOKIE].value if config.SESSION_COOKIE in cookie else None
+
+    def send_json(self, status, value, headers=()):
         body = json.dumps(value, ensure_ascii=False).encode('utf-8')
         self.send_response(status)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
-        if cookie:
-            self.send_header('Set-Cookie', cookie)
-        self.end_headers(); self.wfile.write(body)
+        self.send_header('Cache-Control', 'no-store')
+        for name, header_value in headers:
+            self.send_header(name, header_value)
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
 
-    def payload(self):
-        return json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
+    def redirect(self, location):
+        self.send_response(302)
+        self.send_header('Location', location)
+        self.send_header('Content-Length', '0')
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
 
-    def actor(self):
-        cookie = SimpleCookie(self.headers.get('Cookie', ''))
-        return current_user(cookie['session'].value) if 'session' in cookie else None
+    def same_origin(self):
+        origin = self.headers.get('Origin')
+        return not origin or urlparse(origin).netloc == self.headers.get('Host', '')
 
-    def require(self, permission):
-        actor = self.actor()
-        if not actor:
-            self.send_json(401, {'error': 'Autenticación requerida.'}); return None
-        if not can(actor, permission):
-            self.send_json(403, {'error': 'No tienes permiso para esta operación.'}); return None
-        return actor
+    # --- API -------------------------------------------------------------------------
+    def handle_api(self, method):
+        parsed = urlparse(self.path)
+        if method in STATE_CHANGING_METHODS and not self.same_origin():
+            return self.send_json(403, {'error': 'Origen no permitido.'})
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            return self.send_json(400, {'error': 'Content-Length inválido.'})
+        if length < 0 or length > config.MAX_BODY_BYTES:
+            self.close_connection = True
+            return self.send_json(413, {'error': 'La solicitud es demasiado grande.'})
+        body = self.rfile.read(length) if length else b''
+        if method in BODY_METHODS and body and 'application/json' not in self.headers.get('Content-Type', ''):
+            return self.send_json(415, {'error': 'Se requiere Content-Type: application/json.'})
+        request = Request(method, parsed.path, parse_qs(parsed.query), dict(self.headers), body,
+                          self.client_address[0], self.session_token())
+        response = dispatch(request)
+        self.send_json(response.status, response.body, response.headers)
+
+    # --- Archivos estáticos ------------------------------------------------------------
+    def static_blocked(self):
+        """Aplica la protección de rutas; devuelve True si ya respondió (redirección o 401)."""
+        path = posixpath.normpath(unquote(urlparse(self.path).path))
+        authenticated = current_user(self.session_token()) is not None
+        if path in PUBLIC_FILES:
+            if path == '/login.html' and authenticated:
+                self.redirect('/')
+                return True
+            return False
+        if authenticated:
+            return False
+        if path in ('/', '/index.html'):
+            self.redirect('/login.html')
+        else:
+            self.send_json(401, {'error': 'Autenticación requerida.'})
+        return True
+
+    def list_directory(self, path):
+        self.send_error(404)
+        return None
 
     def do_GET(self):
-        parsed = urlparse(self.path)
-        if parsed.path == '/api/auth/me':
-            actor = self.actor()
-            self.send_json(200, actor) if actor else self.send_json(401, {'error': 'Sesión no válida.'})
-            return
-        if parsed.path == '/api/users':
-            if self.require('users:manage'): self.send_json(200, list_users())
-            return
-        if parsed.path == '/api/resources':
-            if not self.require('catalog:read'): return
-            query = parse_qs(parsed.query); resource_type = query.get('type', [''])[0]
-            if resource_type not in RESOURCE_TYPES:
-                self.send_json(400, {'error': 'Tipo de recurso invalido.'}); return
-            self.send_json(200, search_resources(resource_type, query.get('q', [''])[0])); return
-        if parsed.path == '/api/state':
-            if not (self.require('budgets:read:any') or self.require('budgets:read:own')): return
-            self.send_json(200, read_state()); return
-        super().do_GET()
+        if self.path.startswith('/api/'):
+            return self.handle_api('GET')
+        if not self.static_blocked():
+            super().do_GET()
+
+    def do_HEAD(self):
+        if self.path.startswith('/api/'):
+            return self.send_json(405, {'error': 'Método no permitido.'})
+        if not self.static_blocked():
+            super().do_HEAD()
+
+    def _mutating(self, method):
+        if self.path.startswith('/api/'):
+            return self.handle_api(method)
+        self.send_error(405)
 
     def do_POST(self):
-        parsed = urlparse(self.path)
-        if parsed.path == '/api/auth/login':
-            try:
-                credentials = self.payload()
-                result = authenticate(credentials.get('email', ''), credentials.get('password', ''))
-            except Exception:
-                self.send_json(400, {'error': 'Solicitud inválida.'}); return
-            if not result:
-                self.send_json(401, {'error': 'Correo o contraseña incorrectos.'}); return
-            token, actor = result
-            self.send_json(200, actor, f'session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=691200'); return
-        if parsed.path == '/api/auth/logout':
-            cookie = SimpleCookie(self.headers.get('Cookie', ''))
-            logout(cookie['session'].value if 'session' in cookie else None)
-            self.send_json(200, {'ok': True}, 'session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'); return
-        self.send_error(404)
+        self._mutating('POST')
 
     def do_PUT(self):
-        parsed = urlparse(self.path)
-        if parsed.path == '/api/users':
-            if not self.require('users:manage'): return
-            try:
-                user = self.payload(); create_user(user['name'], user['email'], user['password'], user['role'], user.get('active', True))
-                self.send_json(201, {'ok': True})
-            except Exception as error:
-                self.send_json(400, {'ok': False, 'error': str(error)})
-            return
-        if parsed.path != '/api/state': self.send_error(404); return
-        if not self.require('budgets:write:any'): return
-        try:
-            replace_state(self.payload()); self.send_json(200, {'ok': True})
-        except Exception as error:
-            self.send_json(400, {'ok': False, 'error': str(error)})
+        self._mutating('PUT')
 
     def do_PATCH(self):
-        if not self.path.startswith('/api/users/') or not self.require('users:manage'): return
-        try:
-            user_id = self.path.rsplit('/', 1)[-1]; data = self.payload()
-            update_user(user_id, data.get('name'), data.get('role'), data.get('active'), data.get('password'))
-            self.send_json(200, {'ok': True})
-        except Exception as error:
-            self.send_json(400, {'ok': False, 'error': str(error)})
+        self._mutating('PATCH')
+
+    def do_DELETE(self):
+        self._mutating('DELETE')
 
 
-if __name__ == '__main__':
+def main():
     init_database()
+    if needs_first_admin():
+        if sys.stdin is not None and sys.stdin.isatty():
+            from backend.auth.bootstrap import prompt_for_admin
+            print('No hay ningún administrador registrado. Crea el primero para poder iniciar sesión.\n')
+            prompt_for_admin()
+        else:
+            print('AVISO: no hay administradores. Ejecuta: python -m backend.auth.bootstrap')
     port = int(os.environ.get('PORT', '8765'))
     print(f'Presupuesto Henrricson ejecutandose en http://127.0.0.1:{port}/')
     ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
+
+
+if __name__ == '__main__':
+    main()

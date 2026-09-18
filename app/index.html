@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <!-- data-perm: la opción solo se muestra si el usuario tiene AL MENOS UNO de esos permisos.
+       Es una ayuda visual; el servidor valida los permisos en cada petición. -->
   <div id="app" class="app-shell">
     <aside class="sidebar" aria-label="Navegacion principal">
       <div class="brand">
@@ -23,24 +25,29 @@
 
       <div class="nav-group">
         <span class="nav-label">Gestion</span>
-        <button class="nav-item active" data-view="dashboard"><span class="nav-icon">⌂</span> Resumen</button>
-        <button class="nav-item" data-view="budgets"><span class="nav-icon">▤</span> Presupuestos</button>
-        <button class="nav-item" data-view="substations"><span class="nav-icon">⚡</span> Subestaciones / APUs</button>
-        <button class="nav-item" data-view="lines"><span class="nav-icon">⤢</span> Lineas AT / MT / BT</button>
+        <button class="nav-item active" data-view="dashboard" data-perm="summary:read:any summary:read:own"><span class="nav-icon">⌂</span> Resumen</button>
+        <button class="nav-item" data-view="budgets" data-perm="budgets:read:any budgets:read:own"><span class="nav-icon">▤</span> Presupuestos</button>
+        <button class="nav-item" data-view="substations" data-perm="apu:read"><span class="nav-icon">⚡</span> Subestaciones / APUs</button>
+        <button class="nav-item" data-view="lines" data-perm="apu:read"><span class="nav-icon">⤢</span> Lineas AT / MT / BT</button>
       </div>
 
       <div class="nav-group">
         <span class="nav-label">Catalogos maestros</span>
-        <button class="nav-item" data-view="materials"><span class="nav-icon">▦</span> Materiales</button>
-        <button class="nav-item" data-view="labor"><span class="nav-icon">♙</span> Mano de obra</button>
-        <button class="nav-item" data-view="equipment"><span class="nav-icon">▣</span> Equipos</button>
-        <button class="nav-item" data-view="transport"><span class="nav-icon">▰</span> Transporte</button>
+        <button class="nav-item" data-view="materials" data-perm="catalog:read"><span class="nav-icon">▦</span> Materiales</button>
+        <button class="nav-item" data-view="labor" data-perm="catalog:read"><span class="nav-icon">♙</span> Mano de obra</button>
+        <button class="nav-item" data-view="equipment" data-perm="catalog:read"><span class="nav-icon">▣</span> Equipos</button>
+        <button class="nav-item" data-view="transport" data-perm="catalog:read"><span class="nav-icon">▰</span> Transporte</button>
       </div>
 
       <div class="nav-group">
         <span class="nav-label">Control</span>
-        <button class="nav-item" data-view="prices"><span class="nav-icon">↻</span> Actualizar precios</button>
-        <button class="nav-item" data-view="reports"><span class="nav-icon">▥</span> Reportes</button>
+        <button class="nav-item" data-view="prices" data-perm="catalog:price:write"><span class="nav-icon">↻</span> Actualizar precios</button>
+        <button class="nav-item" data-view="reports" data-perm="summary:read:any summary:read:own"><span class="nav-icon">▥</span> Reportes</button>
+      </div>
+
+      <div class="nav-group" data-perm="users:manage">
+        <span class="nav-label">Administracion</span>
+        <button class="nav-item" data-view="users" data-perm="users:manage"><span class="nav-icon">☺</span> Usuarios</button>
       </div>
 
       <div class="sidebar-footer">
@@ -54,8 +61,13 @@
         <div class="breadcrumb">Presupuesto Henrricson <span>/</span> <strong id="breadcrumb-current">Resumen</strong></div>
         <div class="top-actions">
           <button class="icon-button" id="install-button" hidden title="Instalar aplicacion">⇩</button>
-          <button class="icon-button" data-view="prices" title="Ver alertas de precios">◌<span class="alert-count">3</span></button>
-          <span class="user-chip"><span class="avatar">HC</span> Henrry Cabrera</span>
+          <button class="icon-button" data-view="prices" data-perm="catalog:price:write" title="Ver alertas de precios">◌<span class="alert-count">3</span></button>
+          <span class="user-chip" id="user-chip">
+            <span class="avatar" id="user-avatar" aria-hidden="true">·</span>
+            <span class="user-meta"><strong id="user-name">Cargando…</strong><small id="user-role"></small></span>
+            <button class="btn btn-small" id="password-button" type="button">Contraseña</button>
+            <button class="btn btn-small" id="logout-button" type="button">Cerrar sesión</button>
+          </span>
         </div>
       </header>
 
@@ -66,7 +78,9 @@
   <div id="modal-root" class="modal-root" hidden></div>
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
+  <script src="auth.js?v=20260918-auth4"></script>
   <script src="xlsx-mini.js"></script>
-  <script src="app.js?v=20260918-search-apus"></script>
+  <script src="app.js?v=20260918-auth4"></script>
+  <script src="users-admin.js?v=20260918-auth4"></script>
 </body>
 </html>

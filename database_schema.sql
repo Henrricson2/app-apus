@@ -1,9 +1,25 @@
 PRAGMA foreign_keys = ON;
 
+-- Autenticación y autorización -------------------------------------------------
+-- ROL 1 ─── N USUARIOS 1 ─── N PRESUPUESTOS
+-- ROLES N ─── N PERMISOS (role_permissions): agregar un rol o un permiso es
+-- insertar filas; no requiere cambiar el código de las pantallas.
 CREATE TABLE IF NOT EXISTS roles (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   code TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS permissions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  description TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS role_permissions (
+  role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
+  PRIMARY KEY (role_id, permission_id)
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -114,6 +130,8 @@ CREATE TABLE IF NOT EXISTS apu_items (
 CREATE INDEX IF NOT EXISTS idx_apu_items_activity ON apu_items(activity_id);
 CREATE INDEX IF NOT EXISTS idx_apu_items_resource ON apu_items(resource_type, resource_id);
 
+-- Cada presupuesto pertenece al usuario que lo creó (created_by). El backend
+-- filtra por esta columna: un usuario sin permiso "budgets:read:any" solo ve los suyos.
 CREATE TABLE IF NOT EXISTS budgets (
   id TEXT PRIMARY KEY,
   code TEXT NOT NULL UNIQUE,
@@ -125,7 +143,11 @@ CREATE TABLE IF NOT EXISTS budgets (
   admin REAL NOT NULL DEFAULT 0 CHECK(admin >= 0),
   contingency REAL NOT NULL DEFAULT 0 CHECK(contingency >= 0),
   profit REAL NOT NULL DEFAULT 0 CHECK(profit >= 0),
-  tax REAL NOT NULL DEFAULT 0 CHECK(tax >= 0)
+  tax REAL NOT NULL DEFAULT 0 CHECK(tax >= 0),
+  created_by TEXT REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT '',
+  updated_by TEXT REFERENCES users(id)
 );
 
 CREATE TABLE IF NOT EXISTS budget_items (

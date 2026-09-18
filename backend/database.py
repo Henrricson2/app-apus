@@ -5,11 +5,55 @@ from .catalogs import RESOURCE_TABLES
 from .config import DB_PATH, SCHEMA_PATH, DATA_DIR, IMPORTS_DIR, EXPORTS_DIR, BACKUPS_DIR
 
 
+class _Connection(sqlite3.Connection):
+    """`with connect() as c:` confirma o revierte la transacción y cierra la conexión."""
+
+    def __exit__(self, *exc_info):
+        try:
+            return super().__exit__(*exc_info)
+        finally:
+            self.close()
+
+
 def connect():
-    connection = sqlite3.connect(DB_PATH)
+    connection = sqlite3.connect(DB_PATH, timeout=15, factory=_Connection)
     connection.row_factory = sqlite3.Row
     connection.execute('PRAGMA foreign_keys = ON')
     return connection
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def backup_database(label):
+    """Copia consistente de la base antes de una migración; devuelve la ruta o None."""
+    if not DB_PATH.exists() or DB_PATH.stat().st_size == 0:
+        return None
+    BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
+    target = BACKUPS_DIR / f"app.{label}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
+    source = sqlite3.connect(DB_PATH)
+    destination = sqlite3.connect(target)
+    try:
+        source.backup(destination)
+    finally:
+        destination.close()
+        source.close()
+    return target
+
+
+def _needs_auth_migration():
+    """True si la base existente requiere migrar (propiedad de presupuestos o catálogo histórico)."""
+    if not DB_PATH.exists() or DB_PATH.stat().st_size == 0:
+        return False
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'resources'").fetchone():
+            return True
+        columns = {row[1] for row in connection.execute('PRAGMA table_info(budgets)')}
+        return bool(columns) and not {'created_by', 'created_at', 'updated_at', 'updated_by'} <= columns
+    finally:
+        connection.close()
 
 
 def table_exists(connection, name):
@@ -68,16 +112,29 @@ def migrate_legacy_resources(connection):
 def init_database():
     for directory in (DATA_DIR, IMPORTS_DIR, EXPORTS_DIR, BACKUPS_DIR):
         directory.mkdir(parents=True, exist_ok=True)
+    if _needs_auth_migration():
+        backup_database('pre-usuarios')
     with connect() as connection:
         connection.executescript(SCHEMA_PATH.read_text(encoding='utf-8'))
         migrate_legacy_resources(connection)
-        budget_columns = {row['name'] for row in connection.execute('PRAGMA table_info(budgets)')}
-        if 'created_by' not in budget_columns:
-            connection.execute('ALTER TABLE budgets ADD COLUMN created_by TEXT REFERENCES users(id)')
-        if 'created_at' not in budget_columns:
-            connection.execute("ALTER TABLE budgets ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
-        if 'updated_at' not in budget_columns:
-            connection.execute("ALTER TABLE budgets ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
-        connection.execute("INSERT OR IGNORE INTO roles(code, name) VALUES ('admin', 'Administrador')")
-        connection.execute("INSERT OR IGNORE INTO roles(code, name) VALUES ('budget', 'Usuario de presupuestos')")
-        connection.execute("INSERT OR IGNORE INTO roles(code, name) VALUES ('prices', 'Usuario de precios')")
+        _migrate_budget_ownership(connection)
+        # Import diferido: auth.service depende de este módulo.
+        from .auth.models import seed_roles_and_permissions, adopt_orphan_budgets
+        seed_roles_and_permissions(connection)
+        adopt_orphan_budgets(connection)
+
+
+def _migrate_budget_ownership(connection):
+    columns = {row['name'] for row in connection.execute('PRAGMA table_info(budgets)')}
+    if 'created_by' not in columns:
+        connection.execute('ALTER TABLE budgets ADD COLUMN created_by TEXT REFERENCES users(id)')
+    if 'created_at' not in columns:
+        connection.execute("ALTER TABLE budgets ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
+    if 'updated_at' not in columns:
+        connection.execute("ALTER TABLE budgets ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
+    if 'updated_by' not in columns:
+        connection.execute('ALTER TABLE budgets ADD COLUMN updated_by TEXT REFERENCES users(id)')
+    connection.execute('CREATE INDEX IF NOT EXISTS idx_budgets_created_by ON budgets(created_by)')
+    stamp = now_iso()
+    connection.execute("UPDATE budgets SET created_at = ? WHERE created_at = ''", (stamp,))
+    connection.execute("UPDATE budgets SET updated_at = created_at WHERE updated_at = ''")
