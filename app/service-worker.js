@@ -1,9 +1,9 @@
-const CACHE_NAME = 'henrricson-prototype-v15';
+const CACHE_NAME = 'henrricson-prototype-v16';
 const APP_FILES = [
   './',
   './index.html',
   './styles.css',
-  './app.js',
+  './app.js?v=20260918-search-apus',
   './xlsx-mini.js',
   './manifest.webmanifest',
   './icon.svg'

@@ -532,9 +532,15 @@ function openActivityModal(kind, id = null, templateName = '') {
 }
 
 function budgetForm(budget = {}) {
-  const allActivities = [...state.db.substations.map((item) => ({ ...item, kind: 'substations', label: `Subestacion - ${item.code} - ${item.name}` })), ...state.db.lines.map((item) => ({ ...item, kind: 'lines', label: `Linea ${item.family} - ${item.code} - ${item.name}` }))];
+  const allActivities = [...state.db.substations.map((item) => ({ ...item, kind: 'substations', label: `Subestacion - ${item.code} - ${item.name}` })), ...state.db.lines.map((item) => ({ ...item, kind: 'lines', label: `Linea ${item.family} - ${item.code} - ${item.name}` }))]
+    .sort((a, b) => a.code.localeCompare(b.code));
   const selected = new Map((budget.lines || []).map((line) => [`${line.kind}:${line.activityId}`, line.qty]));
-  return `<form><div class="form-grid">${fieldHtml('Nombre del proyecto', 'name', budget.name || '', 'text', true)}${fieldHtml('Tipo de proyecto', 'type', budget.type || 'Subestacion AT', 'text', true)}${fieldHtml('Ubicacion', 'location', budget.location || '', 'text', true)}${fieldHtml('Fecha', 'date', budget.date || today(), 'date', true)}${fieldHtml('Administracion (%)', 'admin', budget.admin ?? 15, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Imprevistos (%)', 'contingency', budget.contingency ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Utilidad (%)', 'profit', budget.profit ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('IVA sobre utilidad (%)', 'tax', budget.tax ?? 19, 'number', true, 'min="0" step="0.1"')}${selectHtml('Estado del proyecto', 'status', budget.status || 'Borrador', BUDGET_STATUSES, true)}<div class="field-group full"><label class="field-label">APUs del presupuesto</label><div class="card" style="box-shadow:none;padding:10px;max-height:260px;overflow:auto">${allActivities.map((activity) => `<label style="display:grid;grid-template-columns:20px minmax(0,1fr) 90px;align-items:center;gap:7px;padding:8px 0;border-bottom:1px solid var(--border);font-size:12px"><input type="checkbox" name="activity" value="${activity.kind}:${activity.id}" ${selected.has(`${activity.kind}:${activity.id}`) ? 'checked' : ''}><span>${esc(activity.label)}<br><small class="muted">${money(activityCost(activity.kind, activity))} / ${esc(activity.unit)}</small></span><input class="input" name="qty-${activity.kind}:${activity.id}" type="number" min="0" step="0.01" value="${selected.get(`${activity.kind}:${activity.id}`) ?? 1}" placeholder="Cantidad"></label>`).join('')}</div></div></div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar presupuesto</button></div></form>`;
+  const activityRows = allActivities.map((activity) => {
+    const key = `${activity.kind}:${activity.id}`;
+    const search = `${activity.label} ${activity.code} ${activity.name} ${activity.family || ''} ${activity.category || ''}`.toLocaleLowerCase();
+    return `<label class="budget-activity-row" data-budget-activity data-search="${esc(search)}"><input type="checkbox" name="activity" value="${key}" ${selected.has(key) ? 'checked' : ''}><span>${esc(activity.label)}<br><small class="muted">${money(activityCost(activity.kind, activity))} / ${esc(activity.unit)}</small></span><input class="input" name="qty-${key}" type="number" min="0" step="0.01" value="${selected.get(key) ?? 1}" placeholder="Cantidad"></label>`;
+  }).join('');
+  return `<form><div class="form-grid">${fieldHtml('Nombre del proyecto', 'name', budget.name || '', 'text', true)}${fieldHtml('Tipo de proyecto', 'type', budget.type || 'Subestacion AT', 'text', true)}${fieldHtml('Ubicacion', 'location', budget.location || '', 'text', true)}${fieldHtml('Fecha', 'date', budget.date || today(), 'date', true)}${fieldHtml('Administracion (%)', 'admin', budget.admin ?? 15, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Imprevistos (%)', 'contingency', budget.contingency ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Utilidad (%)', 'profit', budget.profit ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('IVA sobre utilidad (%)', 'tax', budget.tax ?? 19, 'number', true, 'min="0" step="0.1"')}${selectHtml('Estado del proyecto', 'status', budget.status || 'Borrador', BUDGET_STATUSES, true)}<div class="field-group full"><label class="field-label" for="budget-activity-search">APUs del presupuesto</label><div class="card budget-activity-list"><div class="budget-activity-search-panel"><div><strong>Buscar APUs</strong><span class="muted small" id="budget-activity-count">${allActivities.length} APUs disponibles</span></div><button type="button" class="table-action" id="clear-budget-activity-search" hidden>Limpiar</button></div><input class="input" id="budget-activity-search" type="search" placeholder="Código, nombre, familia o categoría" autocomplete="off" aria-label="Buscar APUs del presupuesto">${activityRows}<p class="empty budget-activity-empty" hidden>No se encontraron APUs.</p></div></div></div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar presupuesto</button></div></form>`;
 }
 
 function openBudgetModal(id = null) {
@@ -546,6 +552,30 @@ function openBudgetModal(id = null) {
     const record = { id: id || uid('budget'), code: budget.code || `PP-${new Date().getFullYear()}-${String(state.db.budgets.length + 1).padStart(3, '0')}`, name: data.name, type: data.type, location: data.location, date: data.date, status: data.status || budget.status || 'Borrador', admin: Number(data.admin) || 0, contingency: Number(data.contingency) || 0, profit: Number(data.profit) || 0, tax: Number(data.tax) || 0, lines };
     if (id) state.db.budgets[state.db.budgets.findIndex((item) => item.id === id)] = record; else state.db.budgets.push(record);
     saveDb(); closeModal(); renderView(); toast(id ? 'Presupuesto actualizado.' : 'Presupuesto creado correctamente.');
+  });
+  const root = $('#modal-root');
+  const search = $('#budget-activity-search', root);
+  const rows = $$('[data-budget-activity]', root);
+  const count = $('#budget-activity-count', root);
+  const empty = $('.budget-activity-empty', root);
+  const clear = $('#clear-budget-activity-search', root);
+  const applyActivitySearch = () => {
+    const term = (search?.value || '').trim().toLocaleLowerCase();
+    let visible = 0;
+    rows.forEach((row) => {
+      const matches = !term || row.dataset.search.includes(term);
+      row.hidden = !matches;
+      if (matches) visible += 1;
+    });
+    if (count) count.textContent = term ? `${visible} de ${rows.length} APUs encontrados` : `${rows.length} APUs disponibles`;
+    if (empty) empty.hidden = visible !== 0;
+    if (clear) clear.hidden = !term;
+  };
+  if (search) search.addEventListener('input', applyActivitySearch);
+  if (clear) clear.addEventListener('click', () => {
+    search.value = '';
+    applyActivitySearch();
+    search.focus();
   });
 }
 

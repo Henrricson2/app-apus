@@ -6,8 +6,8 @@ catálogos únicos de materiales, mano de obra, equipos y transporte; construye
 actividades/APU enlazadas a esos catálogos; y genera presupuestos con AIU e IVA,
 exportables a Excel (.xlsx) con hojas de APU, tablas maestras y resumen.
 
-Es un sitio **estático** (HTML, CSS y JavaScript, sin compilación). El código de la
-aplicación vive en la carpeta [`app/`](app/).
+La interfaz web vive en [`app/`](app/) y consulta una API local SQLite. Los datos
+operativos están separados del código en [`data/app.db`](data/app.db).
 
 ## Ejecutar en local
 
@@ -15,7 +15,7 @@ En Windows, doble clic en `INICIAR_PRESUPUESTO_HENRRICSON.ps1`, o desde una term
 en esta carpeta:
 
 ```bash
-python -m http.server 8765 --directory app
+python server.py
 ```
 
 Luego abrir http://127.0.0.1:8765/
@@ -34,6 +34,7 @@ Para activarlo:
 
 ## Estructura
 
-- `app/` — aplicación web (index.html, app.js, styles.css, xlsx-mini.js, service-worker.js, manifest).
-- `build_expediente.py` — genera el PDF del expediente técnico (requiere `reportlab`).
-- `output/` — documentos generados.
+- `app/` — interfaz web.
+- `backend/` — configuración, conexión SQLite y servicios.
+- `data/` — base SQLite, importaciones, exportaciones y respaldos.
+- `build_expediente.py` — genera el PDF del expediente técnico en `data/exports/`.

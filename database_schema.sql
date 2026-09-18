@@ -1,40 +1,92 @@
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE IF NOT EXISTS resource_types (
-  code TEXT PRIMARY KEY,
-  label TEXT NOT NULL UNIQUE
-);
-
-CREATE TABLE IF NOT EXISTS units (
+CREATE TABLE IF NOT EXISTS roles (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  resource_type TEXT NOT NULL REFERENCES resource_types(code),
-  code TEXT NOT NULL,
-  label TEXT NOT NULL,
-  UNIQUE(resource_type, code)
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL UNIQUE
 );
 
-CREATE TABLE IF NOT EXISTS resources (
+CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
-  resource_type TEXT NOT NULL REFERENCES resource_types(code),
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL,
+  role_id INTEGER NOT NULL REFERENCES roles(id),
+  active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
+
+-- Catalogos de recursos separados por su naturaleza.
+CREATE TABLE IF NOT EXISTS materials (
+  id TEXT PRIMARY KEY,
   code TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   category TEXT NOT NULL,
-  unit_id INTEGER NOT NULL REFERENCES units(id),
-  price REAL,
-  rate REAL,
-  spec TEXT,
+  unit TEXT NOT NULL,
+  technical_specification TEXT,
   brand TEXT,
+  price REAL NOT NULL DEFAULT 0 CHECK(price >= 0),
   supplier TEXT,
   region TEXT,
-  capacity TEXT,
-  mode TEXT,
-  route TEXT,
   status TEXT NOT NULL DEFAULT 'Activo',
-  updated TEXT NOT NULL,
+  updated TEXT NOT NULL DEFAULT '',
   extra_json TEXT NOT NULL DEFAULT '{}'
 );
-CREATE INDEX IF NOT EXISTS idx_resources_type_name ON resources(resource_type, name);
-CREATE INDEX IF NOT EXISTS idx_resources_type_code ON resources(resource_type, code);
+CREATE INDEX IF NOT EXISTS idx_materials_name ON materials(name);
+CREATE INDEX IF NOT EXISTS idx_materials_category ON materials(category);
+
+CREATE TABLE IF NOT EXISTS labor (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  unit TEXT NOT NULL DEFAULT 'jornal',
+  price REAL NOT NULL DEFAULT 0 CHECK(price >= 0),
+  status TEXT NOT NULL DEFAULT 'Activo',
+  updated TEXT NOT NULL DEFAULT '',
+  extra_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_labor_name ON labor(name);
+CREATE INDEX IF NOT EXISTS idx_labor_category ON labor(category);
+
+CREATE TABLE IF NOT EXISTS equipment_tools (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  unit TEXT NOT NULL,
+  price REAL NOT NULL DEFAULT 0 CHECK(price >= 0),
+  status TEXT NOT NULL DEFAULT 'Activo',
+  updated TEXT NOT NULL DEFAULT '',
+  extra_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_equipment_tools_name ON equipment_tools(name);
+CREATE INDEX IF NOT EXISTS idx_equipment_tools_category ON equipment_tools(category);
+
+CREATE TABLE IF NOT EXISTS transport (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  unit TEXT NOT NULL DEFAULT 'viaje',
+  price REAL NOT NULL DEFAULT 0 CHECK(price >= 0),
+  capacity TEXT,
+  route TEXT,
+  status TEXT NOT NULL DEFAULT 'Activo',
+  updated TEXT NOT NULL DEFAULT '',
+  extra_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_transport_name ON transport(name);
+CREATE INDEX IF NOT EXISTS idx_transport_category ON transport(category);
 
 CREATE TABLE IF NOT EXISTS activities (
   id TEXT PRIMARY KEY,
@@ -43,22 +95,24 @@ CREATE TABLE IF NOT EXISTS activities (
   category TEXT NOT NULL,
   unit TEXT NOT NULL,
   family TEXT NOT NULL,
-  version INTEGER NOT NULL DEFAULT 1,
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
   status TEXT NOT NULL,
   updated TEXT NOT NULL
 );
 
+-- resource_type + resource_id identifica un recurso de una de las cuatro tablas.
 CREATE TABLE IF NOT EXISTS apu_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   activity_id TEXT NOT NULL REFERENCES activities(id) ON DELETE CASCADE,
-  resource_id TEXT NOT NULL REFERENCES resources(id),
+  resource_type TEXT NOT NULL CHECK(resource_type IN ('materials', 'labor', 'equipment', 'transport')),
+  resource_id TEXT NOT NULL,
   quantity REAL NOT NULL CHECK(quantity >= 0),
   performance REAL,
-  UNIQUE(activity_id, resource_id),
+  UNIQUE(activity_id, resource_type, resource_id),
   CHECK(performance IS NULL OR performance > 0)
 );
 CREATE INDEX IF NOT EXISTS idx_apu_items_activity ON apu_items(activity_id);
-CREATE INDEX IF NOT EXISTS idx_apu_items_resource ON apu_items(resource_id);
+CREATE INDEX IF NOT EXISTS idx_apu_items_resource ON apu_items(resource_type, resource_id);
 
 CREATE TABLE IF NOT EXISTS budgets (
   id TEXT PRIMARY KEY,
@@ -68,10 +122,10 @@ CREATE TABLE IF NOT EXISTS budgets (
   location TEXT NOT NULL,
   date TEXT NOT NULL,
   status TEXT NOT NULL,
-  admin REAL NOT NULL DEFAULT 0,
-  contingency REAL NOT NULL DEFAULT 0,
-  profit REAL NOT NULL DEFAULT 0,
-  tax REAL NOT NULL DEFAULT 0
+  admin REAL NOT NULL DEFAULT 0 CHECK(admin >= 0),
+  contingency REAL NOT NULL DEFAULT 0 CHECK(contingency >= 0),
+  profit REAL NOT NULL DEFAULT 0 CHECK(profit >= 0),
+  tax REAL NOT NULL DEFAULT 0 CHECK(tax >= 0)
 );
 
 CREATE TABLE IF NOT EXISTS budget_items (

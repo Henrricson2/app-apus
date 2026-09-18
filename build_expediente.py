@@ -11,7 +11,7 @@ from reportlab.lib.colors import HexColor
 from pathlib import Path
 
 
-OUT = Path("output/pdf/Presupuesto_Henrricson_Expediente_Tecnico.pdf")
+OUT = Path("data/exports/Presupuesto_Henrricson_Expediente_Tecnico.pdf")
 OUT.parent.mkdir(parents=True, exist_ok=True)
 
 

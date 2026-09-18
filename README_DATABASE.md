@@ -2,13 +2,16 @@
 
 ## Inicio
 
-Ejecuta `INICIAR_PRESUPUESTO_HENRRICSON.ps1`. El lanzador inicia `server.py`, crea `presupuesto_henrricson.db` si no existe y sirve la aplicación en `http://127.0.0.1:8765/`.
+Ejecuta `INICIAR_PRESUPUESTO_HENRRICSON.ps1`. El lanzador inicia `server.py`, crea `data/app.db` si no existe y sirve la aplicación en `http://127.0.0.1:8765/`.
 
 ## Componentes
 
-- `server.py`: API HTTP y conexión SQLite con `sqlite3`.
+- `server.py`: adaptador HTTP; no contiene lógica de negocio.
+- `backend/database.py`: conexión, inicialización y migraciones SQLite.
+- `backend/services/`: servicios de estado y búsqueda de recursos.
 - `database_schema.sql`: tablas, claves foráneas, restricciones e índices.
-- `presupuesto_henrricson.db`: archivo persistente generado junto al proyecto.
+- `data/app.db`: archivo persistente operativo.
+- `data/imports`, `data/exports`, `data/backups`: archivos de entrada, salida y respaldo separados del código.
 - `MODELO_ER.md`: modelo entidad-relación y reglas de negocio.
 
 ## API
