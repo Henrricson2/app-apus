@@ -1,0 +1,5 @@
+{
+    "powerquery.client.additionalSymbolsDirectories": [
+        "c:/Analisis_datos/app-apus/.vscode/excel-pq-symbols"
+    ]
+}

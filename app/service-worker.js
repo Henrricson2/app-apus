@@ -1,4 +1,4 @@
-const CACHE_NAME = 'henrricson-prototype-v14';
+const CACHE_NAME = 'henrricson-prototype-v15';
 const APP_FILES = [
   './',
   './index.html',
@@ -31,8 +31,14 @@ self.addEventListener('message', (event) => {
 // cache-first para funcionar offline tras la primera descarga.
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
+  const isApi = url.origin === self.location.origin && url.pathname.startsWith('/api/');
+  if (isApi) {
+    event.respondWith(fetch(event.request));
+    return;
+  }
+
   const isAppShell = url.origin === self.location.origin &&
-    /\.(html|js|css|webmanifest)$/.test(url.pathname) || url.pathname.endsWith('/');
+    (/\.(html|js|css|webmanifest)$/.test(url.pathname) || url.pathname.endsWith('/'));
 
   if (isAppShell) {
     event.respondWith(

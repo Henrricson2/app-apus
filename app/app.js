@@ -11,9 +11,9 @@ const seedData = {
     { id: 'm7', code: 'MAT-CON-003', name: 'Concreto estructural', category: 'Obra civil', unit: 'm3', spec: '3000 psi', brand: 'Planta local', price: 520000, supplier: 'Concretos del Valle', region: 'Cali', updated: '2026-07-19', status: 'Activo' }
   ],
   labor: [
-    { id: 'l1', code: 'MO-ING-001', name: 'Ingeniero electricista', category: 'Ingenieria', unit: 'hora', rate: 95000, performance: 1, region: 'Nacional', updated: '2026-07-10', status: 'Activo' },
-    { id: 'l2', code: 'MO-TEC-002', name: 'Tecnico electricista', category: 'Montaje', unit: 'hora', rate: 42000, performance: 1, region: 'Nacional', updated: '2026-07-10', status: 'Activo' },
-    { id: 'l3', code: 'MO-CUA-003', name: 'Cuadrilla de montaje', category: 'Montaje', unit: 'jornada', rate: 540000, performance: 1, region: 'Nacional', updated: '2026-07-10', status: 'Activo' }
+    { id: 'l1', code: 'MO-ING-001', name: 'Ingeniero electricista', category: 'Ingenieria', unit: 'jornal', rate: 95000, updated: '2026-07-10', status: 'Activo' },
+    { id: 'l2', code: 'MO-TEC-002', name: 'Tecnico electricista', category: 'Montaje', unit: 'jornal', rate: 42000, updated: '2026-07-10', status: 'Activo' },
+    { id: 'l3', code: 'MO-CUA-003', name: 'Cuadrilla de montaje', category: 'Montaje', unit: 'jornal', rate: 540000, updated: '2026-07-10', status: 'Activo' }
   ],
   equipment: [
     { id: 'e1', code: 'EQ-GRU-001', name: 'Grua movil', category: 'Izaje', unit: 'hora', rate: 185000, capacity: '35 t', mode: 'Alquilado', updated: '2026-07-15', status: 'Activo' },
@@ -23,7 +23,7 @@ const seedData = {
   transport: [
     { id: 't1', code: 'TR-CAM-001', name: 'Camion plataforma', category: 'Carga', unit: 'viaje', rate: 580000, capacity: '10 t', route: 'Regional', updated: '2026-07-13', status: 'Activo' },
     { id: 't2', code: 'TR-CBJ-002', name: 'Cama baja', category: 'Carga especial', unit: 'viaje', rate: 1850000, capacity: '35 t', route: 'Nacional', updated: '2026-07-09', status: 'Activo' },
-    { id: 't3', code: 'TR-PER-003', name: 'Transporte de personal', category: 'Personal', unit: 'dia', rate: 310000, capacity: '12 personas', route: 'Local', updated: '2026-07-16', status: 'Activo' }
+    { id: 't3', code: 'TR-PER-003', name: 'Transporte de personal', category: 'Personal', unit: 'viaje', rate: 310000, capacity: '12 personas', route: 'Local', updated: '2026-07-16', status: 'Activo' }
   ],
   substations: [
     { id: 's1', code: 'SUB-AT-118', name: 'Montaje de interruptor AT', category: 'Equipos AT', unit: 'und', family: 'Alta tension', version: 2, status: 'Aprobado', resources: [{ type: 'materials', id: 'm5', qty: 1 }, { type: 'labor', id: 'l2', qty: 8 }, { type: 'equipment', id: 'e1', qty: 3 }, { type: 'transport', id: 't2', qty: 1 }], updated: '2026-07-14' },
@@ -44,6 +44,41 @@ const seedData = {
   ]
 };
 
+function loadDb() {
+  return normalizeDb(structuredClone(seedData));
+}
+
+function normalizeDb(db) {
+  const normalized = {
+    ...db,
+    labor: Array.isArray(db.labor) ? db.labor : [],
+    transport: Array.isArray(db.transport) ? db.transport : [],
+    substations: Array.isArray(db.substations) ? db.substations : [],
+    lines: Array.isArray(db.lines) ? db.lines : []
+  };
+  normalized.labor = normalized.labor.map((item) => {
+    const { performance, region, ...labor } = item;
+    return { ...labor, unit: 'jornal' };
+  });
+  normalized.transport = normalized.transport.map((item) => ({ ...item, unit: 'viaje' }));
+  normalized.substations = normalized.substations.map(normalizeActivity);
+  normalized.lines = normalized.lines.map(normalizeActivity);
+  return normalized;
+}
+
+const PERFORMANCE_RESOURCE_TYPES = new Set(['labor', 'equipment', 'transport']);
+
+function normalizeActivity(activity) {
+  return {
+    ...activity,
+    resources: Array.isArray(activity.resources) ? activity.resources.map((resource) => ({
+      ...resource,
+      applyPerformance: PERFORMANCE_RESOURCE_TYPES.has(resource.type),
+      performance: PERFORMANCE_RESOURCE_TYPES.has(resource.type) ? (Number(resource.performance) > 0 ? Number(resource.performance) : 1) : null
+    })) : []
+  };
+}
+
 const state = {
   db: loadDb(),
   currentView: 'dashboard',
@@ -56,10 +91,10 @@ const viewLabels = {
 };
 
 const resourceConfig = {
-  materials: { title: 'Materiales', singular: 'material', fields: ['code', 'name', 'category', 'unit', 'spec', 'brand', 'price', 'supplier', 'region', 'status'], search: ['code', 'name', 'category', 'spec', 'brand'] },
-  labor: { title: 'Mano de obra', singular: 'registro de mano de obra', fields: ['code', 'name', 'category', 'unit', 'rate', 'performance', 'region', 'status'], search: ['code', 'name', 'category'] },
-  equipment: { title: 'Equipos', singular: 'equipo', fields: ['code', 'name', 'category', 'unit', 'rate', 'capacity', 'mode', 'status'], search: ['code', 'name', 'category', 'capacity'] },
-  transport: { title: 'Transporte', singular: 'servicio de transporte', fields: ['code', 'name', 'category', 'unit', 'rate', 'capacity', 'route', 'status'], search: ['code', 'name', 'category', 'route'] }
+  materials: { title: 'Materiales', singular: 'material', units: ['und', 'm', 'm2', 'm3', 'kg', 'lote'], fields: ['code', 'name', 'category', 'unit', 'spec', 'brand', 'price', 'supplier', 'region', 'status'], search: ['code', 'name', 'category', 'spec', 'brand'] },
+  labor: { title: 'Mano de obra', singular: 'registro de mano de obra', units: ['jornal'], fields: ['code', 'name', 'category', 'unit', 'rate', 'status'], search: ['code', 'name', 'category'] },
+  equipment: { title: 'Equipos', singular: 'equipo', units: ['hora', 'dia'], fields: ['code', 'name', 'category', 'unit', 'rate', 'capacity', 'mode', 'status'], search: ['code', 'name', 'category', 'capacity'] },
+  transport: { title: 'Transporte', singular: 'servicio de transporte', units: ['viaje'], fields: ['code', 'name', 'category', 'unit', 'rate', 'capacity', 'route', 'status'], search: ['code', 'name', 'category', 'route'] }
 };
 
 const $ = (selector, parent = document) => parent.querySelector(selector);
@@ -73,16 +108,17 @@ const esc = (value) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&':
 // Prefijos para el codigo (llave primaria) que se genera automaticamente.
 const CODE_PREFIX = { materials: 'MAT', labor: 'MO', equipment: 'EQ', transport: 'TR', substations: 'SUB', lines: 'LIN' };
 
+const RESOURCE_TYPE_LABELS = { materials: 'Material', labor: 'Mano de obra', equipment: 'Equipo', transport: 'Transporte' };
+
 // Estados posibles de un presupuesto/proyecto.
 const BUDGET_STATUSES = ['Borrador', 'Preliminar', 'En revision', 'Aprobado', 'Enviado', 'Cerrado', 'Anulado'];
 
-// Genera el siguiente codigo unico e inmutable para una coleccion.
 function nextCode(kind) {
   const prefix = CODE_PREFIX[kind] || 'REG';
   const list = collection(kind);
   const re = new RegExp('^' + prefix + '-(?:.*-)?(\\d+)$');
   let max = 0;
-  list.forEach((item) => { const m = re.exec(item.code || ''); if (m) max = Math.max(max, parseInt(m[1], 10)); });
+  list.forEach((item) => { const match = re.exec(item.code || ''); if (match) max = Math.max(max, parseInt(match[1], 10)); });
   const codes = new Set(list.map((item) => item.code));
   let n = max + 1;
   let code = `${prefix}-${String(n).padStart(3, '0')}`;
@@ -90,17 +126,19 @@ function nextCode(kind) {
   return code;
 }
 
-function loadDb() {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    return saved ? JSON.parse(saved) : structuredClone(seedData);
-  } catch (error) {
-    return structuredClone(seedData);
-  }
-}
-
 function saveDb() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state.db));
+  return fetch('/api/state', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(state.db)
+  }).then((response) => {
+    if (!response.ok) throw new Error('No se pudo guardar la base de datos SQLite.');
+    return response.json();
+  }).catch((error) => {
+    console.error(error);
+    toast('No se pudo guardar en la base de datos.', 'warn');
+    throw error;
+  });
 }
 
 function collection(kind) {
@@ -128,7 +166,10 @@ function activityCost(kind, activity) {
   if (!activity) return 0;
   return activity.resources.reduce((total, resource) => {
     const item = resourceById(resource.type, resource.id);
-    return total + resourceValue(resource.type, item) * Number(resource.qty || 0);
+    const baseCost = resourceValue(resource.type, item) * Number(resource.qty || 0);
+    const performance = Number(resource.performance);
+    const usesPerformance = PERFORMANCE_RESOURCE_TYPES.has(resource.type) && performance > 0;
+    return total + (usesPerformance ? baseCost / performance : baseCost);
   }, 0);
 }
 
@@ -138,7 +179,6 @@ function budgetCost(budget) {
   const contingency = direct * (Number(budget.contingency) || 0) / 100;
   const profit = direct * (Number(budget.profit) || 0) / 100;
   const subtotal = direct + admin + contingency + profit;
-  // El IVA aplica solo sobre la Utilidad (U de AIU), no sobre todo el subtotal.
   const tax = profit * (Number(budget.tax) || 0) / 100;
   return { direct, admin, contingency, profit, subtotal, tax, total: subtotal + tax };
 }
@@ -201,7 +241,7 @@ function renderDashboard() {
     </div>
     <div class="split" style="margin-top:18px">
       <section class="card"><div class="section-head"><h2>Actividad reciente</h2><span class="muted small">Datos guardados localmente</span></div><div class="table-wrap"><table><thead><tr><th>Proyecto</th><th>Tipo</th><th>Estado</th><th class="text-right">Total</th></tr></thead><tbody>${recent.map((budget) => { const costs = budgetCost(budget); return `<tr><td>${esc(budget.name)}</td><td>${esc(budget.type)}</td><td>${statusBadge(budget.status)}</td><td class="text-right">${money(costs.total)}</td></tr>`; }).join('')}</tbody></table></div></section>
-      <section class="card"><div class="section-head"><h2>Salud de la base</h2><span class="badge badge-green">Operativa</span></div><span class="muted small">Recursos con precio vigente</span><div class="progress"><span style="width:${Math.max(20, 100 - reviewPrices * 3)}%"></span></div><div class="section-head"><strong>${Math.max(20, 100 - reviewPrices * 3)}%</strong><span class="muted small">Actualizacion controlada</span></div><hr class="hr"><ul class="list"><li><span><span class="dot"></span>Materiales</span><strong>${state.db.materials.length}</strong></li><li><span><span class="dot dot-orange"></span>APUs de subestaciones</span><strong>${state.db.substations.length}</strong></li><li><span><span class="dot dot-gold"></span>Actividades de lineas</span><strong>${state.db.lines.length}</strong></li></ul></section>
+      <section class="card"><div class="section-head"><h2>Salud de la base</h2><span class="badge badge-green">Operativa</span></div><span class="muted small">Recursos con precio vigente</span><div class="progress"><span style="width:${Math.max(20, 100 - reviewPrices * 3)}%"></span></div><div class="section-head"><strong>${Math.max(20, 100 - reviewPrices * 3)}%</strong><span class="muted small">Actualizacion controlada</span></div><hr class="hr"><ul class="list"><li><span><span class="dot"></span>Materiales</span><strong>${state.db.materials.length}</strong></li><li><span><span class="dot dot-orange"></span>APUs de subestaciones</span><strong>${state.db.substations.length}</strong></li><li><span><span class="dot dot-gold"></span>APUS de lineas</span><strong>${state.db.lines.length}</strong></li></ul></section>
     </div>`;
 }
 
@@ -222,7 +262,7 @@ function renderCatalog(kind, filter = '', status = 'Todos') {
 
 function catalogHeaders(kind) {
   if (kind === 'materials') return '<th>Codigo</th><th>Material</th><th>Categoria</th><th>Especificacion</th><th>Unidad</th><th>Precio vigente</th><th>Estado</th><th></th>';
-  if (kind === 'labor') return '<th>Codigo</th><th>Cargo / cuadrilla</th><th>Categoria</th><th>Unidad</th><th>Tarifa</th><th>Rendimiento</th><th>Estado</th><th></th>';
+  if (kind === 'labor') return '<th>Codigo</th><th>Cargo / cuadrilla</th><th>Categoria</th><th>Jornal</th><th>Tarifa</th><th>Estado</th><th></th>';
   if (kind === 'equipment') return '<th>Codigo</th><th>Equipo</th><th>Categoria</th><th>Capacidad</th><th>Modalidad</th><th>Tarifa</th><th>Estado</th><th></th>';
   return '<th>Codigo</th><th>Servicio</th><th>Categoria</th><th>Capacidad</th><th>Ruta</th><th>Tarifa</th><th>Estado</th><th></th>';
 }
@@ -231,15 +271,15 @@ function catalogRow(kind, item, priceField) {
   const edit = `<button class="table-action" data-action="edit-resource" data-kind="${kind}" data-id="${item.id}">Editar</button>`;
   const toggle = `<button class="table-action" data-action="toggle-resource" data-kind="${kind}" data-id="${item.id}">${item.status === 'Inactivo' ? 'Activar' : 'Inactivar'}</button>`;
   if (kind === 'materials') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong><br><span class="muted small">${esc(item.brand || '')}</span></td><td>${esc(item.category)}</td><td>${esc(item.spec)}</td><td>${esc(item.unit)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
-  if (kind === 'labor') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.unit)}</td><td>${money(item[priceField])}</td><td>${number(item.performance)}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
+  if (kind === 'labor') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.unit)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
   if (kind === 'equipment') return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.capacity)}</td><td>${esc(item.mode)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
   return `<tr><td>${esc(item.code)}</td><td><strong>${esc(item.name)}</strong></td><td>${esc(item.category)}</td><td>${esc(item.capacity)}</td><td>${esc(item.route)}</td><td>${money(item[priceField])}</td><td>${statusBadge(item.status)}</td><td>${edit} ${toggle}</td></tr>`;
 }
 
 function renderActivities(kind, filter = '', status = 'Todos') {
   const isLines = kind === 'lines';
-  const title = isLines ? 'Actividades de lineas AT / MT / BT' : 'Actividades de subestaciones / APUs';
-  const description = isLines ? 'Actividades para construccion, ampliacion, mantenimiento y reparacion de lineas.' : 'Biblioteca de actividades de subestaciones conectada a los catalogos maestros.';
+  const title = isLines ? 'APUs de lineas AT / MT / BT' : 'APUs de subestaciones';
+  const description = isLines ? 'APUs para construccion, ampliacion, mantenimiento y reparacion de lineas.' : 'Biblioteca de actividades de subestaciones conectada a los catalogos maestros.';
   const term = filter.toLowerCase();
   const list = activityCollection(kind).filter((item) => {
     const matchText = `${item.code} ${item.name} ${item.category} ${item.family}`.toLowerCase().includes(term);
@@ -258,7 +298,7 @@ function renderActivities(kind, filter = '', status = 'Todos') {
   ];
   return `${renderPageHead(title, description, `<button class="btn" data-action="export-data">Exportar datos</button><button class="btn btn-primary" data-action="new-activity" data-kind="${kind}">+ Nueva actividad</button>`)}
     <div class="grid grid-3">${templates.map((template) => `<div class="card ${template[3]}"><div class="template-head"><h3>${template[0]}</h3><span class="badge">${template[1]}</span></div><p>${template[2]}</p><button class="btn btn-soft" data-action="new-from-template" data-kind="${kind}" data-template="${template[0]}">Usar plantilla →</button></div>`).join('')}</div>
-    <section class="card" style="margin-top:18px"><div class="toolbar"><div><div class="section-head" style="margin-bottom:4px"><h2>${isLines ? 'Actividades de lineas almacenadas' : 'APUs de subestaciones aprobados'}</h2><span class="badge badge-green">${list.length} registros</span></div><span class="muted small">Todos los recursos se seleccionan desde los catalogos unicos.</span></div><div class="inline"><div class="field-group"><label class="field-label" for="activity-status">Estado</label><select class="select" id="activity-status" data-activity-status="${kind}">${statusOptions}</select></div><div class="search-box field-group"><label class="field-label" for="activity-search">Buscar actividad</label><input class="input" id="activity-search" data-activity-search="${kind}" type="search" value="${esc(filter)}" placeholder="Codigo, nombre, familia"></div></div></div><div class="table-wrap"><table><thead><tr><th>Codigo</th><th>Actividad</th><th>Familia</th><th>Unidad</th><th>Recursos</th><th>Valor unitario</th><th>Estado</th><th></th></tr></thead><tbody>${list.length ? list.map((activity) => `<tr><td>${esc(activity.code)}</td><td><strong>${esc(activity.name)}</strong><br><span class="muted small">Version ${activity.version}</span></td><td>${esc(activity.family || activity.category)}</td><td>${esc(activity.unit)}</td><td>${activity.resources.length}</td><td>${money(activityCost(kind, activity))}</td><td>${statusBadge(activity.status)}</td><td><button class="table-action" data-action="edit-activity" data-kind="${kind}" data-id="${activity.id}">Abrir</button></td></tr>`).join('') : `<tr><td colspan="8"><div class="empty">No hay actividades para esta busqueda.</div></td></tr>`}</tbody></table></div></section>`;
+    <section class="card" style="margin-top:18px"><div class="toolbar"><div><div class="section-head" style="margin-bottom:4px"><h2>${isLines ? 'APUs de lineas almacenadas' : 'APUs de subestaciones aprobados'}</h2><span class="badge badge-green">${list.length} registros</span></div><span class="muted small">Todos los recursos se seleccionan desde los catalogos unicos.</span></div><div class="inline"><div class="field-group"><label class="field-label" for="activity-status">Estado</label><select class="select" id="activity-status" data-activity-status="${kind}">${statusOptions}</select></div><div class="search-box field-group"><label class="field-label" for="activity-search">Buscar actividad</label><input class="input" id="activity-search" data-activity-search="${kind}" type="search" value="${esc(filter)}" placeholder="Codigo, nombre, familia"></div></div></div><div class="table-wrap"><table><thead><tr><th>Codigo</th><th>Actividad</th><th>Familia</th><th>Unidad</th><th>Recursos</th><th>Valor unitario</th><th>Estado</th><th></th></tr></thead><tbody>${list.length ? list.map((activity) => `<tr><td>${esc(activity.code)}</td><td><strong>${esc(activity.name)}</strong><br><span class="muted small">Version ${activity.version}</span></td><td>${esc(activity.family || activity.category)}</td><td>${esc(activity.unit)}</td><td>${activity.resources.length}</td><td>${money(activityCost(kind, activity))}</td><td>${statusBadge(activity.status)}</td><td><button class="table-action" data-action="edit-activity" data-kind="${kind}" data-id="${activity.id}">Abrir</button></td></tr>`).join('') : `<tr><td colspan="8"><div class="empty">No hay actividades para esta busqueda.</div></td></tr>`}</tbody></table></div></section>`;
 }
 
 function renderBudgets() {
@@ -314,10 +354,13 @@ function selectHtml(label, name, value, options, required = false) {
 }
 
 function resourceForm(kind, item = {}) {
-  const common = `<div class="form-grid">${codeField(kind, item)}${fieldHtml('Nombre', 'name', item.name || '', 'text', true)}${fieldHtml('Categoria', 'category', item.category || '', 'text', true)}${selectHtml('Unidad', 'unit', item.unit || 'und', ['und', 'm', 'm2', 'm3', 'kg', 'hora', 'dia', 'jornada', 'viaje', 'km', 'lote'], true)}`;
+  const unitOptions = resourceConfig[kind].units;
+  const unitLabel = kind === 'labor' ? 'Jornal' : 'Unidad';
+  const unitValue = unitOptions.includes(item.unit) ? item.unit : unitOptions[0];
+  const common = `<div class="form-grid">${codeField(kind, item)}${fieldHtml('Nombre', 'name', item.name || '', 'text', true)}${fieldHtml('Categoria', 'category', item.category || '', 'text', true)}${selectHtml(unitLabel, 'unit', unitValue, unitOptions, true)}`;
   let specific = '';
   if (kind === 'materials') specific = `${fieldHtml('Especificacion tecnica', 'spec', item.spec || '', 'text', true)}${fieldHtml('Marca / referencia', 'brand', item.brand || '')}${fieldHtml('Precio vigente', 'price', item.price || 0, 'number', true, 'min="0" step="0.01"')}${fieldHtml('Proveedor', 'supplier', item.supplier || '')}${fieldHtml('Region', 'region', item.region || '')}`;
-  if (kind === 'labor') specific = `${fieldHtml('Tarifa / costo', 'rate', item.rate || 0, 'number', true, 'min="0" step="0.01"')}${fieldHtml('Rendimiento', 'performance', item.performance || 1, 'number', true, 'min="0.01" step="0.01"')}${fieldHtml('Region', 'region', item.region || '')}`;
+  if (kind === 'labor') specific = `${fieldHtml('Tarifa / costo', 'rate', item.rate || 0, 'number', true, 'min="0" step="0.01"')}`;
   if (kind === 'equipment') specific = `${fieldHtml('Tarifa / costo', 'rate', item.rate || 0, 'number', true, 'min="0" step="0.01"')}${fieldHtml('Capacidad', 'capacity', item.capacity || '')}${selectHtml('Modalidad', 'mode', item.mode || 'Alquilado', ['Propio', 'Alquilado', 'Subcontratado', 'Incluido'])}`;
   if (kind === 'transport') specific = `${fieldHtml('Tarifa / costo', 'rate', item.rate || 0, 'number', true, 'min="0" step="0.01"')}${fieldHtml('Capacidad', 'capacity', item.capacity || '')}${fieldHtml('Ruta / zona', 'route', item.route || '')}`;
   const status = selectHtml('Estado', 'status', item.status || 'Activo', ['Activo', 'Revisar precio', 'Inactivo']);
@@ -331,63 +374,134 @@ function openResourceModal(kind, id = null) {
     const data = Object.fromEntries(formData.entries());
     const similar = collection(kind).find((resource) => resource.id !== id && (resource.name || '').toLowerCase() === data.name.toLowerCase() && (resource.spec || '') === (data.spec || ''));
     if (similar) return toast('No se puede guardar: ya existe un registro con el mismo nombre y especificacion.', 'warn');
-    const numeric = ['price', 'rate', 'performance'];
+    const numeric = ['price', 'rate'];
     numeric.forEach((field) => { if (data[field] !== undefined) data[field] = Number(data[field]); });
     data.id = id || uid(kind.slice(0, 2));
     data.code = id ? item.code : nextCode(kind); // llave primaria: se conserva al editar, se genera al crear
     data.updated = today();
     if (id) {
       const index = collection(kind).findIndex((resource) => resource.id === id);
-      state.db[kind][index] = { ...state.db[kind][index], ...data };
-    } else state.db[kind].push(data);
+      state.db[kind][index] = kind === 'labor' ? normalizeDb({ labor: [{ ...state.db[kind][index], ...data }] }).labor[0] : { ...state.db[kind][index], ...data };
+    } else state.db[kind].push(kind === 'labor' ? normalizeDb({ labor: [data] }).labor[0] : data);
     saveDb(); closeModal(); renderView(); toast(id ? 'Registro actualizado.' : 'Registro creado correctamente.');
   });
 }
 
-const RESOURCE_TYPE_LABELS = { materials: 'Material', labor: 'Mano de obra', equipment: 'Equipo', transport: 'Transporte' };
+const APU_RESOURCE_GROUPS = [
+  { type: 'materials', label: 'Materiales', description: 'Insumos y materiales del APU.' },
+  { type: 'labor', label: 'Mano de obra', description: 'Personal, cargos y cuadrillas.' },
+  { type: 'equipment', label: 'Equipos y herramientas', description: 'Equipos propios o alquilados.' },
+  { type: 'transport', label: 'Transporte', description: 'Servicios y medios de transporte.' }
+];
 
-function resourceTypeOptions(selectedType) {
-  return Object.entries(RESOURCE_TYPE_LABELS).map(([value, label]) => `<option value="${value}" ${value === selectedType ? 'selected' : ''}>${label}</option>`).join('');
+function resourceItemOptions(type, selectedId = '', filter = '') {
+  const term = filter.trim().toLowerCase();
+  if (!term && !selectedId) return `<option value="">Escribe para buscar ${RESOURCE_TYPE_LABELS[type].toLowerCase()}</option>`;
+  const list = collection(type).filter((item) => {
+    if (item.status === 'Inactivo' && item.id !== selectedId) return false;
+    return !term || [item.code, item.name, item.category, item.spec, item.capacity, item.route].some((value) => String(value || '').toLowerCase().includes(term));
+  });
+  const placeholder = term ? `Resultados para "${esc(filter)}"` : `Selecciona ${RESOURCE_TYPE_LABELS[type].toLowerCase()}`;
+  return `<option value="">${placeholder}</option>${list.map((item) => `<option value="${esc(item.id)}" ${item.id === selectedId ? 'selected' : ''}>${esc(item.code)} - ${esc(item.name)}</option>`).join('')}`;
 }
 
-function resourceItemOptions(type, selectedId) {
-  const list = collection(type).filter((item) => item.status !== 'Inactivo' || item.id === selectedId);
-  return `<option value="">Selecciona ${RESOURCE_TYPE_LABELS[type].toLowerCase()}</option>${list.map((item) => `<option value="${item.id}" ${item.id === selectedId ? 'selected' : ''}>${esc(item.code)} - ${esc(item.name)}</option>`).join('')}`;
+function performanceOptions(resource) {
+  if (!PERFORMANCE_RESOURCE_TYPES.has(resource.type)) return '';
+  const reuse = resource.canReuse ? `<label class="checkbox-inline"><input type="checkbox" data-resource-reuse> Usar rendimiento anterior (${number(resource.reuseValue)})</label>` : '';
+  return `<div class="performance-controls"><div class="performance-value" data-performance-value><div class="field-group"><label class="field-label">Rendimiento (obligatorio)</label><input class="input" type="number" min="0.01" step="0.01" value="${resource.performance || 1}" placeholder="Ej. 0.50" data-resource-performance required></div></div>${reuse}</div>`;
 }
 
-function activityResourceRow(resource = {}) {
+function activityResourceRow(resource = {}, reuseValue = null) {
   const type = resource.type || 'materials';
-  return `<div class="resource-row" data-resource-row><select class="select" data-resource-type>${resourceTypeOptions(type)}</select><select class="select" data-resource-item>${resourceItemOptions(type, resource.id || '')}</select><input class="input" type="number" min="0" step="0.01" value="${resource.qty ?? ''}" placeholder="Cantidad" data-resource-qty><button type="button" class="remove-row" data-action="remove-resource-row" title="Quitar recurso">×</button></div>`;
+  const resourceWithReuse = { ...resource, canReuse: PERFORMANCE_RESOURCE_TYPES.has(type) && reuseValue > 0, reuseValue };
+  const item = resourceById(type, resource.id);
+  return `<div class="resource-row" data-resource-row data-resource-type="${type}" data-resource-id="${esc(resource.id || '')}"><input type="hidden" value="${esc(type)}" data-resource-type><div class="resource-summary"><strong>${esc(item?.code || resource.id || 'Recurso')}</strong><span>${esc(item?.name || 'Recurso seleccionado')}</span><small>${item ? `${money(resourceValue(type, item))} / ${esc(item.unit || '')}` : ''}</small></div><input class="input" type="number" min="0" step="0.01" value="${resource.qty ?? ''}" placeholder="Cantidad" data-resource-qty>${performanceOptions(resourceWithReuse)}<button type="button" class="remove-row" data-action="remove-resource-row" title="Quitar recurso">×</button></div>`;
 }
 
 function activityResourceRows(activity = {}) {
   const resources = activity.resources && activity.resources.length ? activity.resources : [{}];
-  return resources.map((resource) => activityResourceRow(resource)).join('');
+  const lastPerformance = {};
+  return APU_RESOURCE_GROUPS.map((group) => {
+    const groupResources = resources.filter((resource) => resource.type === group.type);
+    const rows = groupResources.map((resource) => {
+      const html = activityResourceRow(resource, lastPerformance[resource.type]);
+      if (PERFORMANCE_RESOURCE_TYPES.has(resource.type) && Number(resource.performance) > 0) lastPerformance[resource.type] = Number(resource.performance);
+      return html;
+    }).join('');
+    const emptyMessage = PERFORMANCE_RESOURCE_TYPES.has(group.type) ? 'Selecciona y agrega un recurso para ingresar su rendimiento.' : 'Selecciona y agrega un material al APU.';
+    return `<section class="apu-resource-section" data-resource-section="${group.type}"><div class="apu-resource-section-head"><div><h3>${group.label}</h3><p>${group.description}</p></div><span class="badge" data-resource-count>${groupResources.length} agregados</span></div><div class="resource-picker"><input class="input" type="search" placeholder="Buscar por codigo, nombre o categoria" data-resource-search="${group.type}"><select class="select" data-resource-picker="${group.type}">${resourceItemOptions(group.type)}</select><button type="button" class="btn btn-small" data-action="add-resource-item" data-kind="${group.type}">Agregar</button></div><div class="resource-added" data-resource-added="${group.type}">${rows || `<div class="resource-empty">${emptyMessage}</div>`}</div></section>`;
+  }).join('');
 }
 
 function wireResourceRows(root) {
   const container = $('#resource-rows', root);
   if (!container) return;
   container.addEventListener('change', (event) => {
-    if (!event.target.matches('[data-resource-type]')) return;
     const row = event.target.closest('[data-resource-row]');
-    $('[data-resource-item]', row).innerHTML = resourceItemOptions(event.target.value, '');
+    if (!row) return;
+    if (event.target.matches('[data-resource-reuse]') && event.target.checked) {
+      const input = $('[data-resource-performance]', row);
+      const previous = [...$$('[data-resource-row]', container)].reverse().find((candidate) => candidate !== row && $('[data-resource-type]', candidate)?.value === $('[data-resource-type]', row)?.value && $('[data-resource-performance]', candidate)?.value);
+      const previousValue = previous && $('[data-resource-performance]', previous)?.value;
+      if (input && previousValue) input.value = previousValue;
+    }
   });
   container.addEventListener('click', (event) => {
-    if (!event.target.matches('[data-action="remove-resource-row"]')) return;
-    const rows = $$('[data-resource-row]', container);
-    if (rows.length <= 1) return toast('La actividad debe tener al menos una fila de recurso.', 'warn');
-    event.target.closest('[data-resource-row]').remove();
+    const action = event.target.closest('[data-action]')?.dataset.action;
+    if (action === 'remove-resource-row') {
+      const row = event.target.closest('[data-resource-row]');
+      const section = event.target.closest('[data-resource-section]');
+      row?.remove();
+      updateResourceCount(section);
+      if (section && !$$('[data-resource-row]', section).length) $('[data-resource-added]', section).innerHTML = '<div class="resource-empty">Aun no hay recursos agregados.</div>';
+      return;
+    }
+    if (action !== 'add-resource-item') return;
+    const type = event.target.closest('[data-action]')?.dataset.kind;
+    const section = event.target.closest('[data-resource-section]');
+    const picker = $(`[data-resource-picker="${type}"]`, section);
+    const id = picker?.value;
+    if (!id) return toast('Selecciona un recurso antes de agregarlo.', 'warn');
+    if ($$('[data-resource-row]', section).some((row) => $('[data-resource-type]', row)?.value === type && resourceById(type, id)?.id === row.dataset.resourceId)) return toast('Ese recurso ya está agregado en esta categoría.', 'warn');
+    const previous = [...$$('[data-resource-row]', container)].reverse().find((row) => $('[data-resource-type]', row)?.value === type && $('[data-resource-performance]', row)?.value);
+    const previousValue = previous ? Number($('[data-resource-performance]', previous)?.value) : null;
+    const empty = $('.resource-empty', section);
+    empty?.remove();
+    $('[data-resource-added]', section).insertAdjacentHTML('beforeend', activityResourceRow({ type, id, qty: 0 }, previousValue));
+    const added = $('[data-resource-added]', section).lastElementChild;
+    if (added) added.dataset.resourceId = id;
+    picker.value = '';
+    updateResourceCount(section);
   });
-  const addButton = $('[data-action="add-resource-row"]', root);
-  if (addButton) addButton.addEventListener('click', () => container.insertAdjacentHTML('beforeend', activityResourceRow({})));
+  $$('[data-resource-search]', container).forEach((input) => input.addEventListener('input', () => {
+    const type = input.dataset.resourceSearch;
+    const picker = $(`[data-resource-picker="${type}"]`, container);
+    if (!picker) return;
+    const term = input.value.trim();
+    if (!term) {
+      picker.innerHTML = resourceItemOptions(type);
+      return;
+    }
+    fetch(`/api/resources?type=${encodeURIComponent(type)}&q=${encodeURIComponent(term)}`, { cache: 'no-store' })
+      .then((response) => response.ok ? response.json() : Promise.reject(new Error('No se pudo buscar el recurso.')))
+      .then((items) => {
+        picker.innerHTML = `<option value="">${items.length ? `Resultados para "${esc(term)}"` : 'Sin resultados'}</option>${items.map((item) => `<option value="${esc(item.id)}">${esc(item.code)} - ${esc(item.name)}</option>`).join('')}`;
+      })
+      .catch(() => { picker.innerHTML = resourceItemOptions(type, '', term); });
+  }));
+}
+
+function updateResourceCount(section) {
+  const count = $$('[data-resource-row]', section).length;
+  const badge = $('[data-resource-count]', section);
+  if (badge) badge.textContent = `${count} agregados`;
 }
 
 function activityForm(kind, activity = {}, templateName = '') {
   const isLines = kind === 'lines';
   const families = isLines ? ['AT', 'MT', 'BT'] : ['Alta tension', 'Media tension', 'Obra civil', 'Pruebas'];
   const categories = isLines ? ['Estudios y permisos', 'Posteria', 'Conductores', 'Puesta a tierra', 'Equipos de red', 'Cruces especiales', 'Pruebas y cierre', 'Mantenimiento'] : ['Obra civil', 'Equipos AT', 'Equipos MT', 'Montaje', 'Protecciones', 'Control', 'Pruebas'];
-  return `<form><div class="form-grid">${codeField(kind, activity)}${fieldHtml('Nombre de actividad', 'name', activity.name || templateName || '', 'text', true)}${selectHtml(isLines ? 'Tipo de linea' : 'Familia de subestacion', 'family', activity.family || families[0], families, true)}${selectHtml('Categoria', 'category', activity.category || categories[0], categories, true)}${selectHtml('Unidad', 'unit', activity.unit || 'und', ['und', 'm', 'm2', 'm3', 'kg', 'hora', 'dia', 'km', 'lote'], true)}${selectHtml('Estado', 'status', activity.status || 'Borrador', ['Borrador', 'En revision', 'Aprobado', 'Obsoleto'], true)}<div class="field-group full"><label class="field-label">Recursos vinculados al APU</label><div class="card" style="box-shadow:none;padding:12px;background:var(--soft-blue)"><div id="resource-rows">${activityResourceRows(activity)}</div><button type="button" class="btn btn-small" data-action="add-resource-row">+ Agregar recurso</button></div></div></div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar APU</button></div></form>`;
+  return `<form><div class="form-grid">${codeField(kind, activity)}${fieldHtml('Nombre de actividad', 'name', activity.name || templateName || '', 'text', true)}${selectHtml(isLines ? 'Tipo de linea' : 'Familia de subestacion', 'family', activity.family || families[0], families, true)}${selectHtml('Categoria', 'category', activity.category || categories[0], categories, true)}${selectHtml('Unidad', 'unit', activity.unit || 'und', ['und', 'm', 'm2', 'm3', 'kg', 'hora', 'dia', 'km', 'lote'], true)}${selectHtml('Estado', 'status', activity.status || 'Borrador', ['Borrador', 'En revision', 'Aprobado', 'Obsoleto'], true)}<div class="field-group full"><label class="field-label">Recursos vinculados al APU</label><div id="resource-rows" class="apu-resource-sections">${activityResourceRows(activity)}</div></div></div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar APU</button></div></form>`;
 }
 
 function openActivityModal(kind, id = null, templateName = '') {
@@ -395,11 +509,20 @@ function openActivityModal(kind, id = null, templateName = '') {
   const activity = id ? list.find((item) => item.id === id) : {};
   openModal(`${id ? 'Editar' : 'Nueva'} actividad - ${kind === 'lines' ? 'Lineas' : 'Subestaciones'}`, activityForm(kind, activity, templateName), (formData, form) => {
     const data = Object.fromEntries(formData.entries());
-    const resources = $$('[data-resource-row]', form).map((row) => ({
-      type: $('[data-resource-type]', row).value,
-      id: $('[data-resource-item]', row).value,
-      qty: Number($('[data-resource-qty]', row).value) || 0
-    })).filter((resource) => resource.id);
+    const sharedPerformance = {};
+    const resources = [];
+    for (const row of $$('[data-resource-row]', form)) {
+      const type = row.dataset.resourceType;
+      const id = row.dataset.resourceId;
+      if (!id) continue;
+      const applyPerformance = PERFORMANCE_RESOURCE_TYPES.has(type);
+      let performance = applyPerformance ? Number($('[data-resource-performance]', row)?.value) : null;
+      if (applyPerformance && $('[data-resource-reuse]', row)?.checked && sharedPerformance[type]) performance = sharedPerformance[type];
+      if (applyPerformance && (!Number.isFinite(performance) || performance <= 0)) return toast('Ingresa un rendimiento mayor que cero para los ítems de mano de obra, equipos y transporte.', 'warn');
+      const resource = { type, id, qty: Number($('[data-resource-qty]', row).value) || 0, applyPerformance, performance };
+      resources.push(resource);
+      if (applyPerformance) sharedPerformance[type] = performance;
+    }
     const code = id ? activity.code : nextCode(kind); // llave primaria inmutable
     const record = { id: id || uid(kind === 'lines' ? 'lin' : 'sub'), code, name: data.name, family: data.family, category: data.category, unit: data.unit, status: data.status, version: id ? (activity.version || 1) + 1 : 1, resources, updated: today() };
     if (id) state.db[kind][state.db[kind].findIndex((item) => item.id === id)] = record; else state.db[kind].push(record);
@@ -411,7 +534,7 @@ function openActivityModal(kind, id = null, templateName = '') {
 function budgetForm(budget = {}) {
   const allActivities = [...state.db.substations.map((item) => ({ ...item, kind: 'substations', label: `Subestacion - ${item.code} - ${item.name}` })), ...state.db.lines.map((item) => ({ ...item, kind: 'lines', label: `Linea ${item.family} - ${item.code} - ${item.name}` }))];
   const selected = new Map((budget.lines || []).map((line) => [`${line.kind}:${line.activityId}`, line.qty]));
-  return `<form><div class="form-grid">${fieldHtml('Nombre del proyecto', 'name', budget.name || '', 'text', true)}${fieldHtml('Tipo de proyecto', 'type', budget.type || 'Subestacion AT', 'text', true)}${fieldHtml('Ubicacion', 'location', budget.location || '', 'text', true)}${fieldHtml('Fecha', 'date', budget.date || today(), 'date', true)}${fieldHtml('Administracion (%)', 'admin', budget.admin ?? 15, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Imprevistos (%)', 'contingency', budget.contingency ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Utilidad (%)', 'profit', budget.profit ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('IVA sobre utilidad (%)', 'tax', budget.tax ?? 19, 'number', true, 'min="0" step="0.1"')}${selectHtml('Estado del proyecto', 'status', budget.status || 'Borrador', BUDGET_STATUSES, true)}<div class="field-group full"><label class="field-label">Actividades del presupuesto</label><div class="card" style="box-shadow:none;padding:10px;max-height:260px;overflow:auto">${allActivities.map((activity) => `<label style="display:grid;grid-template-columns:20px minmax(0,1fr) 90px;align-items:center;gap:7px;padding:8px 0;border-bottom:1px solid var(--border);font-size:12px"><input type="checkbox" name="activity" value="${activity.kind}:${activity.id}" ${selected.has(`${activity.kind}:${activity.id}`) ? 'checked' : ''}><span>${esc(activity.label)}<br><small class="muted">${money(activityCost(activity.kind, activity))} / ${esc(activity.unit)}</small></span><input class="input" name="qty-${activity.kind}:${activity.id}" type="number" min="0" step="0.01" value="${selected.get(`${activity.kind}:${activity.id}`) ?? 1}" placeholder="Cantidad"></label>`).join('')}</div></div></div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar presupuesto</button></div></form>`;
+  return `<form><div class="form-grid">${fieldHtml('Nombre del proyecto', 'name', budget.name || '', 'text', true)}${fieldHtml('Tipo de proyecto', 'type', budget.type || 'Subestacion AT', 'text', true)}${fieldHtml('Ubicacion', 'location', budget.location || '', 'text', true)}${fieldHtml('Fecha', 'date', budget.date || today(), 'date', true)}${fieldHtml('Administracion (%)', 'admin', budget.admin ?? 15, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Imprevistos (%)', 'contingency', budget.contingency ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Utilidad (%)', 'profit', budget.profit ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('IVA sobre utilidad (%)', 'tax', budget.tax ?? 19, 'number', true, 'min="0" step="0.1"')}${selectHtml('Estado del proyecto', 'status', budget.status || 'Borrador', BUDGET_STATUSES, true)}<div class="field-group full"><label class="field-label">APUs del presupuesto</label><div class="card" style="box-shadow:none;padding:10px;max-height:260px;overflow:auto">${allActivities.map((activity) => `<label style="display:grid;grid-template-columns:20px minmax(0,1fr) 90px;align-items:center;gap:7px;padding:8px 0;border-bottom:1px solid var(--border);font-size:12px"><input type="checkbox" name="activity" value="${activity.kind}:${activity.id}" ${selected.has(`${activity.kind}:${activity.id}`) ? 'checked' : ''}><span>${esc(activity.label)}<br><small class="muted">${money(activityCost(activity.kind, activity))} / ${esc(activity.unit)}</small></span><input class="input" name="qty-${activity.kind}:${activity.id}" type="number" min="0" step="0.01" value="${selected.get(`${activity.kind}:${activity.id}`) ?? 1}" placeholder="Cantidad"></label>`).join('')}</div></div></div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar presupuesto</button></div></form>`;
 }
 
 function openBudgetModal(id = null) {
@@ -556,7 +679,7 @@ function buildApuSheet(entry, masterInfo) {
     [cell('Descripcion', XLS_STYLE.label), cell(activity.name || '', XLS_STYLE.cell)],
     [cell('Capitulo', XLS_STYLE.label), cell(activity.family || activity.category || 'General', XLS_STYLE.cell), null, cell('Rendimiento', XLS_STYLE.label), cell(1, XLS_STYLE.cell, XLS_NUM)],
     [],
-    [cell('TIPO', XLS_STYLE.header), cell('CODIGO', XLS_STYLE.header), cell('DESCRIPCION', XLS_STYLE.header), cell('UNIDAD', XLS_STYLE.header), cell('CANTIDAD', XLS_STYLE.header), cell('VR. UNITARIO', XLS_STYLE.header), cell('VR. PARCIAL', XLS_STYLE.header)]
+    [cell('TIPO', XLS_STYLE.header), cell('CODIGO', XLS_STYLE.header), cell('DESCRIPCION', XLS_STYLE.header), cell('UNIDAD', XLS_STYLE.header), cell('CANTIDAD', XLS_STYLE.header), cell('VR. UNITARIO', XLS_STYLE.header), cell('RENDIMIENTO', XLS_STYLE.header), cell('VR. PARCIAL', XLS_STYLE.header)]
   ];
   const parcialRows = [];
   (activity.resources || []).forEach((resource) => {
@@ -574,22 +697,23 @@ function buildApuSheet(entry, masterInfo) {
       unitRef ? F(unitRef, XLS_STYLE.cell, undefined, 's') : cell(item.unit || '', XLS_STYLE.cell),
       cell(Number(resource.qty || 0), XLS_STYLE.input, XLS_NUM),
       priceRef ? F(priceRef, XLS_STYLE.cell, XLS_MONEY) : cell(resourceValue(resource.type, item), XLS_STYLE.cell, XLS_MONEY),
-      F(`ROUND(E${rowNum}*F${rowNum},0)`, XLS_STYLE.cell, XLS_MONEY)
+      cell(PERFORMANCE_RESOURCE_TYPES.has(resource.type) ? Number(resource.performance) || 1 : 1, XLS_STYLE.input, XLS_NUM),
+      F(PERFORMANCE_RESOURCE_TYPES.has(resource.type) ? `ROUND(E${rowNum}*F${rowNum}/G${rowNum},0)` : `ROUND(E${rowNum}*F${rowNum},0)`, XLS_STYLE.cell, XLS_MONEY)
     ]);
   });
   const first = parcialRows[0];
   const last = parcialRows[parcialRows.length - 1];
-  const sumFormula = parcialRows.length ? `SUM(G${first}:G${last})` : '0';
+  const sumFormula = parcialRows.length ? `SUM(H${first}:H${last})` : '0';
   matrix.push([]);
   const cdRow = matrix.length + 1;
-  matrix.push([cell('COSTO DIRECTO (Precio unitario)', XLS_STYLE.total), null, null, null, null, null, F(sumFormula, XLS_STYLE.grand, XLS_MONEY)]);
-  entry.puCell = `${xlsRef(entry.sheetName)}!$G$${cdRow}`;
+  matrix.push([cell('COSTO DIRECTO (Precio unitario)', XLS_STYLE.total), null, null, null, null, null, null, F(sumFormula, XLS_STYLE.grand, XLS_MONEY)]);
+  entry.puCell = `${xlsRef(entry.sheetName)}!$H$${cdRow}`;
   return xlsSheet(matrix, {
-    cols: [{ wch: 16 }, { wch: 16 }, { wch: 40 }, { wch: 10 }, { wch: 12 }, { wch: 16 }, { wch: 18 }],
+    cols: [{ wch: 16 }, { wch: 16 }, { wch: 40 }, { wch: 10 }, { wch: 12 }, { wch: 16 }, { wch: 14 }, { wch: 18 }],
     merges: [
-      { s: { r: 0, c: 0 }, e: { r: 0, c: 6 } },
-      { s: { r: 2, c: 1 }, e: { r: 2, c: 6 } },
-      { s: { r: cdRow - 1, c: 0 }, e: { r: cdRow - 1, c: 5 } }
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 7 } },
+      { s: { r: 2, c: 1 }, e: { r: 2, c: 7 } },
+      { s: { r: cdRow - 1, c: 0 }, e: { r: cdRow - 1, c: 6 } }
     ],
     freeze: { xSplit: 0, ySplit: 6, topLeftCell: 'A7' }
   });
@@ -781,7 +905,7 @@ function importData() {
         const incoming = JSON.parse(reader.result);
         const required = ['materials', 'labor', 'equipment', 'transport', 'substations', 'lines', 'budgets'];
         if (!required.every((key) => Array.isArray(incoming[key]))) throw new Error('Estructura invalida');
-        state.db = incoming; saveDb(); renderView(); toast('Respaldo importado correctamente.');
+        state.db = normalizeDb(incoming); saveDb(); renderView(); toast('Respaldo importado correctamente.');
       } catch (error) { toast('No se pudo importar el archivo.', 'warn'); }
     };
     reader.readAsText(file);
@@ -887,4 +1011,32 @@ window.addEventListener('beforeinstallprompt', (event) => { event.preventDefault
 window.addEventListener('appinstalled', () => { toast('Aplicacion instalada.'); $('#install-button').hidden = true; });
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('service-worker.js').catch(() => {}));
 
-renderView();
+async function boot() {
+  try {
+    const response = await fetch(`/api/state?ts=${Date.now()}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error('La API de base de datos no responde.');
+    const remote = await response.json();
+    const remoteEmpty = !remote.materials.length && !remote.labor.length && !remote.equipment.length && !remote.transport.length && !remote.lines.length && !remote.substations.length && !remote.budgets.length;
+    if (remoteEmpty) {
+      let migration = null;
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        migration = saved ? normalizeDb(JSON.parse(saved)) : null;
+      } catch (error) {
+        migration = null;
+      }
+      state.db = migration || normalizeDb(structuredClone(seedData));
+      await saveDb();
+      localStorage.removeItem(STORAGE_KEY);
+    } else {
+      state.db = normalizeDb(remote);
+    }
+    renderView();
+  } catch (error) {
+    console.error(error);
+    renderView();
+    toast('No se pudo conectar con la base de datos SQLite.', 'warn');
+  }
+}
+
+boot();
