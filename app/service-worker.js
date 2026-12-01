@@ -1,10 +1,11 @@
-const CACHE_NAME = 'henrricson-prototype-v20';
+const CACHE_NAME = 'henrricson-prototype-v28';
 const APP_FILES = [
   './',
   './index.html',
   './styles.css',
-  './auth.js?v=20260918-auth4',
-  './app.js?v=20260918-auth4',
+  './auth.js?v=20261201-demo1',
+  './app.js?v=20261201-hist4',
+  './catalog-import.js?v=20261201-excel1',
   './users-admin.js?v=20260918-auth4',
   './xlsx-mini.js',
   './manifest.webmanifest',

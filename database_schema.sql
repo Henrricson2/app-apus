@@ -144,6 +144,8 @@ CREATE TABLE IF NOT EXISTS budgets (
   contingency REAL NOT NULL DEFAULT 0 CHECK(contingency >= 0),
   profit REAL NOT NULL DEFAULT 0 CHECK(profit >= 0),
   tax REAL NOT NULL DEFAULT 0 CHECK(tax >= 0),
+  is_template INTEGER NOT NULL DEFAULT 0 CHECK(is_template IN (0, 1)),
+  price_snapshot_json TEXT,
   created_by TEXT REFERENCES users(id),
   created_at TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT '',
@@ -159,3 +161,17 @@ CREATE TABLE IF NOT EXISTS budget_items (
   UNIQUE(budget_id, activity_id, activity_kind)
 );
 CREATE INDEX IF NOT EXISTS idx_budget_items_budget ON budget_items(budget_id);
+
+-- Historial de cambios de cada presupuesto: quién cambió qué y cuándo.
+-- changes_json es una lista de cambios (campos, APUs, cantidades, congelamiento de precios).
+-- user_name guarda el nombre del usuario en ese momento, por si luego se renombra o desactiva.
+CREATE TABLE IF NOT EXISTS budget_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  budget_id TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+  changed_at TEXT NOT NULL,
+  user_id TEXT,
+  user_name TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL CHECK(action IN ('create', 'update')),
+  changes_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_budget_history_budget ON budget_history(budget_id, id);

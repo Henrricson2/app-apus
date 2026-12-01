@@ -83,11 +83,12 @@ const state = {
   db: loadDb(),
   baseline: null, // copia del último estado sincronizado con el servidor (sirve para calcular qué cambió)
   currentView: 'dashboard',
+  historyBudgetId: null, // presupuesto elegido en la pestaña "Historial de cambios"
   installPrompt: null
 };
 
 const viewLabels = {
-  dashboard: 'Resumen', budgets: 'Presupuestos', substations: 'Subestaciones / APUs', lines: 'Lineas AT / MT / BT',
+  dashboard: 'Resumen', budgets: 'Presupuestos', history: 'Historial de cambios', substations: 'Subestaciones / APUs', lines: 'Lineas AT / MT / BT',
   materials: 'Materiales', labor: 'Mano de obra', equipment: 'Equipos', transport: 'Transporte', prices: 'Actualizar precios', reports: 'Reportes', users: 'Usuarios'
 };
 
@@ -113,6 +114,9 @@ const RESOURCE_TYPE_LABELS = { materials: 'Material', labor: 'Mano de obra', equ
 
 // Estados posibles de un presupuesto/proyecto.
 const BUDGET_STATUSES = ['Borrador', 'Preliminar', 'En revision', 'Aprobado', 'Enviado', 'Cerrado', 'Anulado'];
+// En estos estados el presupuesto usa la foto de precios que guardo el servidor al aprobarlo.
+const FROZEN_STATUSES = ['Aprobado', 'Enviado', 'Cerrado'];
+const isFrozenBudget = (budget) => Boolean(budget) && FROZEN_STATUSES.includes(budget.status);
 
 function nextCode(kind) {
   const prefix = CODE_PREFIX[kind] || 'REG';
@@ -138,6 +142,8 @@ function saveDb() {
       const data = await Auth.json('/api/state', { method: 'PUT', body: JSON.stringify({ base: state.baseline || {}, state: snapshot }) });
       state.baseline = snapshot;
       applyServerAdjustments(data.adjustments);
+      // Al aprobar (o regresar a borrador) el servidor toma o borra la foto de precios: se recarga para verla.
+      if ((snapshot.budgets || []).some((budget) => isFrozenBudget(budget) !== Boolean(budget.priceSnapshot))) await reloadFromServer();
       return data;
     } catch (error) {
       console.error(error);
@@ -175,7 +181,30 @@ async function reloadFromServer() {
 }
 
 function collection(kind) {
-  return state.db[kind] || [];
+  return (state.priceOverlay || state.db)[kind] || [];
+}
+
+// Catalogos con los precios congelados del presupuesto (si esta Aprobado / Enviado / Cerrado).
+function budgetPriceDb(budget) {
+  const snap = isFrozenBudget(budget) && budget.priceSnapshot;
+  if (!snap) return null;
+  const merged = { ...state.db };
+  ['materials', 'labor', 'equipment', 'transport', 'substations', 'lines'].forEach((section) => {
+    const isActivity = section === 'substations' || section === 'lines';
+    const frozen = new Map((snap[section] || []).map((item) => [item.id, isActivity ? normalizeActivity(item) : item]));
+    if (!frozen.size) return;
+    const current = state.db[section] || [];
+    const currentIds = new Set(current.map((item) => item.id));
+    merged[section] = [...current.map((item) => frozen.get(item.id) || item), ...[...frozen.values()].filter((item) => !currentIds.has(item.id))];
+  });
+  return merged;
+}
+
+function withBudgetPrices(budget, fn) {
+  const overlay = state.priceOverlay ? null : budgetPriceDb(budget);
+  if (!overlay) return fn();
+  state.priceOverlay = overlay;
+  try { return fn(); } finally { state.priceOverlay = null; }
 }
 
 function resourceById(type, id) {
@@ -188,7 +217,7 @@ function resourceValue(type, resource) {
 }
 
 function activityCollection(kind) {
-  return kind === 'lines' ? state.db.lines : state.db.substations;
+  return collection(kind === 'lines' ? 'lines' : 'substations');
 }
 
 function activityById(kind, id) {
@@ -207,6 +236,10 @@ function activityCost(kind, activity) {
 }
 
 function budgetCost(budget) {
+  return withBudgetPrices(budget, () => budgetCostAtLoadedPrices(budget));
+}
+
+function budgetCostAtLoadedPrices(budget) {
   const direct = budget.lines.reduce((total, line) => total + activityCost(line.kind, activityById(line.kind, line.activityId)) * Number(line.qty || 0), 0);
   const admin = direct * (Number(budget.admin) || 0) / 100;
   const contingency = direct * (Number(budget.contingency) || 0) / 100;
@@ -233,6 +266,7 @@ function toast(message, type = 'success') {
 const VIEW_PERMISSIONS = {
   dashboard: ['summary:read:any', 'summary:read:own'],
   budgets: ['budgets:read:any', 'budgets:read:own'],
+  history: ['budgets:read:any', 'budgets:read:own'],
   substations: ['apu:read'],
   lines: ['apu:read'],
   materials: ['catalog:read'],
@@ -243,7 +277,7 @@ const VIEW_PERMISSIONS = {
   reports: ['summary:read:any', 'summary:read:own'],
   users: ['users:manage']
 };
-const VIEW_ORDER = ['dashboard', 'budgets', 'substations', 'lines', 'materials', 'labor', 'equipment', 'transport', 'prices', 'reports', 'users'];
+const VIEW_ORDER = ['dashboard', 'budgets', 'history', 'substations', 'lines', 'materials', 'labor', 'equipment', 'transport', 'prices', 'reports', 'users'];
 const canOpenView = (view) => Auth.canAny(...(VIEW_PERMISSIONS[view] || []));
 const firstAllowedView = () => VIEW_ORDER.find(canOpenView) || null;
 const ifCan = (permission, html) => (Auth.can(permission) ? html : '');
@@ -277,6 +311,7 @@ function renderView() {
   const views = {
     dashboard: renderDashboard,
     budgets: renderBudgets,
+    history: renderHistory,
     substations: () => renderActivities('substations'),
     lines: () => renderActivities('lines'),
     materials: () => renderCatalog('materials'),
@@ -290,6 +325,7 @@ function renderView() {
   container.innerHTML = (views[state.currentView] || renderDashboard)();
   bindViewActions();
   if (state.currentView === 'users') loadUsersView();
+  if (state.currentView === 'history') loadHistoryView();
 }
 
 function renderPageHead(title, description, actions = '') {
@@ -351,9 +387,17 @@ function renderCatalog(kind, filter = '', status = 'Todos') {
   });
   const priceField = kind === 'materials' ? 'price' : 'rate';
   const statusOptions = ['Todos', 'Activo', 'Revisar precio', 'Inactivo'].map((option) => `<option ${option === status ? 'selected' : ''}>${option}</option>`).join('');
-  return `${renderPageHead(config.title, `Catalogo unico de ${config.title.toLowerCase()} con control de duplicados e historial.`, `<button class="btn" data-action="export-catalogs-excel">Exportar a Excel</button><button class="btn" data-action="export-data">Respaldo JSON</button>${ifCan('catalog:write', `<button class="btn btn-primary" data-action="new-resource" data-kind="${kind}">+ Nuevo registro</button>`)}`)}
+  return `${renderPageHead(config.title, `Catalogo unico de ${config.title.toLowerCase()} con control de duplicados e historial.`, `<button class="btn" data-action="download-catalog-template" data-kind="${kind}">Descargar Excel</button><button class="btn" data-action="export-data">Respaldo JSON</button>${bulkButtons(kind)}${ifCan('catalog:write', `<button class="btn btn-primary" data-action="new-resource" data-kind="${kind}">+ Nuevo registro</button>`)}`)}
     <section class="card"><div class="toolbar"><div class="search-box field-group"><label class="field-label" for="catalog-search">Buscar en ${config.title.toLowerCase()}</label><input class="input" id="catalog-search" data-catalog-search="${kind}" type="search" value="${esc(filter)}" placeholder="Codigo, nombre o especificacion"></div><div class="inline"><div class="field-group"><label class="field-label" for="catalog-status">Estado</label><select class="select" id="catalog-status" data-catalog-status="${kind}">${statusOptions}</select></div>${canImport() ? '<button class="btn" data-action="import-data">Importar JSON</button>' : ''}</div></div>
     <div class="table-wrap"><table><thead><tr>${catalogHeaders(kind)}</tr></thead><tbody>${items.length ? items.map((item) => catalogRow(kind, item, priceField)).join('') : `<tr><td colspan="8"><div class="empty">No hay registros para esta busqueda.</div></td></tr>`}</tbody></table></div></section>`;
+}
+
+// Carga masiva por Excel (ver catalog-import.js). kind vacio = los cuatro catalogos (pantalla de precios).
+function bulkButtons(kind = '') {
+  if (!window.CatalogImport || !CatalogImport.canBulk()) return '';
+  // En los catalogos el boton "Descargar Excel" ya entrega el mismo formato que se importa.
+  if (kind) return `<button class="btn btn-soft" data-action="import-catalog-excel" data-kind="${kind}">Importar Excel</button>`;
+  return `<button class="btn" data-action="download-catalog-template" data-kind="">Descargar precios en Excel</button><button class="btn btn-soft" data-action="import-catalog-excel" data-kind="">Actualizar precios desde Excel</button>`;
 }
 
 function catalogHeaders(kind) {
@@ -397,6 +441,7 @@ function renderActivities(kind, filter = '', status = 'Todos') {
   ];
   return `${renderPageHead(title, description, `<button class="btn" data-action="export-data">Exportar datos</button>${canEditApu ? `<button class="btn btn-primary" data-action="new-activity" data-kind="${kind}">+ Nueva actividad</button>` : ''}`)}
     ${canEditApu ? `<div class="grid grid-3">${templates.map((template) => `<div class="card ${template[3]}"><div class="template-head"><h3>${template[0]}</h3><span class="badge">${template[1]}</span></div><p>${template[2]}</p><button class="btn btn-soft" data-action="new-from-template" data-kind="${kind}" data-template="${template[0]}">Usar plantilla →</button></div>`).join('')}</div>` : ''}
+    ${renderProjectTemplates(kind, 'margin-top:18px')}
     <section class="card" style="margin-top:18px"><div class="toolbar"><div><div class="section-head" style="margin-bottom:4px"><h2>${isLines ? 'APUs de lineas almacenadas' : 'APUs de subestaciones aprobados'}</h2><span class="badge badge-green">${list.length} registros</span></div><span class="muted small">Todos los recursos se seleccionan desde los catalogos unicos.</span></div><div class="inline"><div class="field-group"><label class="field-label" for="activity-status">Estado</label><select class="select" id="activity-status" data-activity-status="${kind}">${statusOptions}</select></div><div class="search-box field-group"><label class="field-label" for="activity-search">Buscar actividad</label><input class="input" id="activity-search" data-activity-search="${kind}" type="search" value="${esc(filter)}" placeholder="Codigo, nombre, familia"></div></div></div><div class="table-wrap"><table><thead><tr><th>Codigo</th><th>Actividad</th><th>Familia</th><th>Unidad</th><th>Recursos</th><th>Valor unitario</th><th>Estado</th><th></th></tr></thead><tbody>${list.length ? list.map((activity) => `<tr><td>${esc(activity.code)}</td><td><strong>${esc(activity.name)}</strong><br><span class="muted small">Version ${activity.version}</span></td><td>${esc(activity.family || activity.category)}</td><td>${esc(activity.unit)}</td><td>${activity.resources.length}</td><td>${money(activityCost(kind, activity))}</td><td>${statusBadge(activity.status)}</td><td>${canEditApu ? `<button class="table-action" data-action="edit-activity" data-kind="${kind}" data-id="${activity.id}">Abrir</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="8"><div class="empty">No hay actividades para esta busqueda.</div></td></tr>`}</tbody></table></div></section>`;
 }
 
@@ -411,18 +456,211 @@ function renderBudgets() {
     const statusCell = editable
       ? `<select class="select" data-budget-status-select data-id="${budget.id}" style="padding:6px 8px;font-size:11px;min-width:130px">${BUDGET_STATUSES.map((s) => `<option ${s === budget.status ? 'selected' : ''}>${s}</option>`).join('')}</select>`
       : statusBadge(budget.status);
-    const actions = `${editable ? `<button class="table-action" data-action="edit-budget" data-id="${budget.id}">Abrir</button> ` : ''}<button class="table-action" data-action="export-budget-excel" data-id="${budget.id}">Excel</button>${canDeleteBudget(budget) ? ` <button class="table-action table-action-danger" data-action="delete-budget" data-id="${budget.id}">Eliminar</button>` : ''}`;
-    return `<tr data-status="${esc(budget.status)}" data-search="${search}"><td>${esc(budget.code)}</td><td><strong>${esc(budget.name)}</strong></td>${showOwner ? `<td>${esc(budget.ownerName || 'Sin propietario')}</td>` : ''}<td>${esc(budget.type)}</td><td>${esc(budget.location)}</td><td>${esc(budget.date)}</td><td>${statusCell}</td><td class="text-right">${money(costs.total)}</td><td>${actions}</td></tr>`;
+    const templateToggle = editable ? `<button class="table-action" data-action="${budget.isTemplate ? 'remove' : 'mark'}-budget-template" data-id="${budget.id}">${budget.isTemplate ? 'Quitar plantilla' : 'Usar como plantilla'}</button> ` : '';
+    const actions = `${editable ? `<button class="table-action" data-action="edit-budget" data-id="${budget.id}">Abrir</button> ` : ''}${templateToggle}<button class="table-action" data-action="budget-history" data-id="${budget.id}">Historial</button> <button class="table-action" data-action="export-budget-excel" data-id="${budget.id}">Excel</button>${canDeleteBudget(budget) ? ` <button class="table-action table-action-danger" data-action="delete-budget" data-id="${budget.id}">Eliminar</button>` : ''}`;
+    return `<tr data-status="${esc(budget.status)}" data-search="${search}"><td>${esc(budget.code)}</td><td><strong>${esc(budget.name)}</strong>${budget.isTemplate ? ' <span class="badge badge-gold">Plantilla</span>' : ''}</td>${showOwner ? `<td>${esc(budget.ownerName || 'Sin propietario')}</td>` : ''}<td>${esc(budget.type)}</td><td>${esc(budget.location)}</td><td>${esc(budget.date)}</td><td>${statusCell}</td><td class="text-right">${money(costs.total)}${isFrozenBudget(budget) && budget.priceSnapshot ? '<br><span class="muted small">Precios congelados</span>' : ''}</td><td>${actions}</td></tr>`;
   }).join('');
   const empty = `<tr><td colspan="${columns}"><div class="empty">${showOwner ? 'Aun no hay presupuestos registrados.' : 'Aun no tienes presupuestos. Crea el primero con "+ Nuevo presupuesto".'}</div></td></tr>`;
   return `${renderPageHead('Presupuestos', description, `<button class="btn" data-action="export-data">Exportar datos</button>${ifCan('budgets:create', '<button class="btn btn-primary" data-action="new-budget">+ Nuevo presupuesto</button>')}`)}
-    <section class="card"><div class="toolbar"><div><h2 style="margin:0;color:var(--navy);font-size:16px">Proyectos registrados</h2><span class="muted small">Los presupuestos aprobados conservan sus precios historicos.</span></div><div class="inline"><div class="field-group"><label class="field-label" for="budget-status-filter">Estado</label><select class="select" id="budget-status-filter"><option>Todos</option>${BUDGET_STATUSES.map((s) => `<option>${s}</option>`).join('')}</select></div><div class="search-box field-group"><label class="field-label" for="budget-search">Buscar</label><input class="input" id="budget-search" type="search" placeholder="Proyecto, codigo o ubicacion"></div></div></div><div class="table-wrap"><table><thead><tr><th>Codigo</th><th>Proyecto</th>${showOwner ? '<th>Propietario</th>' : ''}<th>Tipo</th><th>Ubicacion</th><th>Fecha</th><th>Estado</th><th class="text-right">Total</th><th></th></tr></thead><tbody>${rows || empty}</tbody></table></div></section>`;
+    ${renderProjectTemplates('', 'margin-bottom:18px')}
+    <section class="card"><div class="toolbar"><div><h2 style="margin:0;color:var(--navy);font-size:16px">Proyectos registrados</h2><span class="muted small">En Aprobado, Enviado y Cerrado los precios quedan congelados; en Borrador, Preliminar y En revision se usan los precios actuales.</span></div><div class="inline"><div class="field-group"><label class="field-label" for="budget-status-filter">Estado</label><select class="select" id="budget-status-filter"><option>Todos</option>${BUDGET_STATUSES.map((s) => `<option>${s}</option>`).join('')}</select></div><div class="search-box field-group"><label class="field-label" for="budget-search">Buscar</label><input class="input" id="budget-search" type="search" placeholder="Proyecto, codigo o ubicacion"></div></div></div><div class="table-wrap"><table><thead><tr><th>Codigo</th><th>Proyecto</th>${showOwner ? '<th>Propietario</th>' : ''}<th>Tipo</th><th>Ubicacion</th><th>Fecha</th><th>Estado</th><th class="text-right">Total</th><th></th></tr></thead><tbody>${rows || empty}</tbody></table></div></section>`;
+}
+
+// ---------------------------------------------------------------------------
+// HISTORIAL DE CAMBIOS
+// El servidor registra cada cambio de un presupuesto (estado, datos, porcentajes,
+// APUs, cantidades y congelamiento de precios) con su autor y fecha.
+// Esta pestaña lo consulta en /api/budgets/<id>/history.
+// ---------------------------------------------------------------------------
+
+const HISTORY_FIELD_LABELS = {
+  name: 'Nombre', type: 'Tipo de proyecto', location: 'Ubicación', date: 'Fecha', status: 'Estado',
+  admin: 'Administración', contingency: 'Imprevistos', profit: 'Utilidad', tax: 'IVA sobre utilidad', isTemplate: 'Plantilla'
+};
+const HISTORY_PERCENT_FIELDS = new Set(['admin', 'contingency', 'profit', 'tax']);
+const HISTORY_CATEGORIES = {
+  created: ['Creación', 'badge-green'], status: ['Estado', 'badge-orange'], prices: ['Precios', 'badge-gold'],
+  lines: ['APUs', ''], quantity: ['Cantidades', ''], percent: ['Porcentajes', 'badge-gold'], data: ['Datos', ''],
+  catalog: ['Catálogo', 'badge-orange'], apuEdit: ['Cambio en APU', '']
+};
+const HISTORY_RESOURCE_FIELDS = { price: 'Precio', name: 'Nombre', unit: 'Unidad', status: 'Estado' };
+
+function historyCategory(change) {
+  if (change.type === 'created') return 'created';
+  if (change.type === 'prices') return 'prices';
+  if (change.type === 'catalog') return 'catalog';
+  if (change.type === 'apu') return 'apuEdit';
+  if (change.type === 'line') return change.change === 'quantity' ? 'quantity' : 'lines';
+  if (change.field === 'status') return 'status';
+  return HISTORY_PERCENT_FIELDS.has(change.field) ? 'percent' : 'data';
+}
+
+function historyValue(field, value) {
+  if (value === null || value === undefined || value === '') return '(vacío)';
+  return HISTORY_PERCENT_FIELDS.has(field) ? `${number(value)}%` : String(value);
+}
+
+function historyDescription(change) {
+  const activity = (item) => `<strong>${esc(item.code)}</strong> ${esc(item.name)}`;
+  const qty = (value, unit) => `${number(value)} ${esc(unit || '')}`.trim();
+  if (change.type === 'created') {
+    return `Presupuesto creado en estado <strong>${esc(change.status)}</strong> con ${change.lines} ${change.lines === 1 ? 'APU' : 'APUs'}${change.isTemplate ? ', marcado como plantilla' : ''}.`;
+  }
+  if (change.type === 'prices') {
+    return change.change === 'frozen'
+      ? 'Precios <strong>congelados</strong> con los valores de ese momento.'
+      : 'Precios <strong>descongelados</strong>: vuelve a usar los precios actuales.';
+  }
+  if (change.type === 'catalog') {
+    const kind = RESOURCE_TYPE_LABELS[change.resourceType] || 'Recurso';
+    const where = change.apus && change.apus.length ? ` <span class="muted small">(usado en ${esc(change.apus.join(', '))})</span>` : '';
+    if (change.change === 'deleted') return `${kind} eliminado del catálogo: ${activity(change)}.${where}`;
+    const label = HISTORY_RESOURCE_FIELDS[change.field] || change.field;
+    const show = (value) => (change.field === 'price' ? money(value) : historyValue(change.field, value));
+    return `${kind} ${activity(change)}, ${esc(label.toLowerCase())}: ${esc(show(change.from))} → <strong>${esc(show(change.to))}</strong>.${where}`;
+  }
+  if (change.type === 'apu') {
+    const resource = change.resource ? `${esc(RESOURCE_TYPE_LABELS[change.resourceType] || 'Recurso').toLowerCase()} <strong>${esc(change.resource.code)}</strong> ${esc(change.resource.name)}` : '';
+    const unit = change.resource ? change.resource.unit : '';
+    const perf = change.performanceTo && change.performanceFrom !== change.performanceTo ? `, rendimiento ${number(change.performanceFrom || 0)} → ${number(change.performanceTo)}` : '';
+    if (change.change === 'resource-added') return `APU ${activity(change)}: se agregó ${resource}, cantidad ${qty(change.to, unit)}${change.performanceTo ? `, rendimiento ${number(change.performanceTo)}` : ''}.`;
+    if (change.change === 'resource-removed') return `APU ${activity(change)}: se quitó ${resource} (tenía ${qty(change.from, unit)}).`;
+    if (change.change === 'resource-quantity') return `APU ${activity(change)}: ${resource}, cantidad ${qty(change.from, unit)} → <strong>${qty(change.to, unit)}</strong>${perf}.`;
+    const label = HISTORY_RESOURCE_FIELDS[change.field] || change.field;
+    return `APU ${activity(change)}, ${esc(label.toLowerCase())}: ${esc(historyValue(change.field, change.from))} → <strong>${esc(historyValue(change.field, change.to))}</strong>.`;
+  }
+  if (change.type === 'line') {
+    if (change.change === 'added') return `APU agregado: ${activity(change)}, cantidad ${qty(change.to, change.unit)}.`;
+    if (change.change === 'removed') return `APU quitado: ${activity(change)} (tenía ${qty(change.from, change.unit)}).`;
+    return `Cantidad de ${activity(change)}: ${qty(change.from, change.unit)} → <strong>${qty(change.to, change.unit)}</strong>.`;
+  }
+  if (change.field === 'isTemplate') return change.to ? 'Marcado como plantilla.' : 'Ya no es plantilla.';
+  const label = HISTORY_FIELD_LABELS[change.field] || change.field;
+  return `${esc(label)}: ${esc(historyValue(change.field, change.from))} → <strong>${esc(historyValue(change.field, change.to))}</strong>`;
+}
+
+function historyDate(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return esc(iso || '-');
+  return esc(new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium', timeStyle: 'short' }).format(date));
+}
+
+function renderHistory() {
+  const budgets = [...state.db.budgets].sort((a, b) => String(a.code).localeCompare(String(b.code)));
+  if (!budgets.some((item) => item.id === state.historyBudgetId)) state.historyBudgetId = budgets[0]?.id || null;
+  const head = renderPageHead('Historial de cambios', 'Quién cambió qué y cuándo en cada presupuesto: estado, datos, porcentajes, APUs, cantidades, congelamiento de precios y cambios de catálogo o de APU que lo afectan.');
+  if (!budgets.length) return `${head}<section class="card"><div class="empty">Aún no hay presupuestos con historial.</div></section>`;
+  const options = budgets.map((item) => `<option value="${esc(item.id)}" ${item.id === state.historyBudgetId ? 'selected' : ''}>${esc(item.code)} - ${esc(item.name)}</option>`).join('');
+  const filters = Object.entries(HISTORY_CATEGORIES).map(([key, [label]]) => `<option value="${key}">${label}</option>`).join('');
+  return `${head}
+    <section class="card"><div class="toolbar"><div><div class="section-head" style="margin-bottom:4px"><h2>Cambios registrados</h2><span class="badge" id="history-count"></span></div><span class="muted small" id="history-summary"></span></div><div class="inline"><div class="field-group"><label class="field-label" for="history-budget">Presupuesto</label><select class="select" id="history-budget" style="min-width:260px">${options}</select></div><div class="field-group"><label class="field-label" for="history-filter">Tipo de cambio</label><select class="select" id="history-filter"><option value="">Todos</option>${filters}</select></div></div></div><div class="table-wrap" id="history-table"><div class="empty">Cargando historial…</div></div></section>`;
+}
+
+async function loadHistoryView() {
+  const select = $('#history-budget');
+  const filter = $('#history-filter');
+  if (!select) return;
+  select.onchange = () => { state.historyBudgetId = select.value; loadHistoryView(); };
+  filter.onchange = () => renderHistoryTable();
+  const budgetId = select.value;
+  const table = $('#history-table');
+  table.innerHTML = '<div class="empty">Cargando historial…</div>';
+  try {
+    const entries = await Auth.json(`/api/budgets/${encodeURIComponent(budgetId)}/history`, { cache: 'no-store' });
+    if (state.currentView !== 'history' || state.historyBudgetId !== budgetId) return;
+    state.historyEntries = entries;
+    renderHistoryTable();
+  } catch (error) {
+    // 405/404 genérico: el servidor que está corriendo es anterior a esta versión y no registra el historial.
+    const oldServer = error.status === 405 || (error.status === 404 && error.message !== 'Presupuesto no encontrado.');
+    const message = oldServer
+      ? 'El servidor que está corriendo es una versión anterior y no está registrando el historial. Cierra server.py, vuelve a iniciarlo y recarga con Ctrl+F5.'
+      : error.status === 404 ? 'Este presupuesto aún no está guardado en el servidor.' : error.message;
+    table.innerHTML = `<div class="empty">${esc(message)}</div>`;
+    if (oldServer) toast('Reinicia server.py para activar el historial de cambios.', 'warn');
+  }
+}
+
+function renderHistoryTable() {
+  const table = $('#history-table');
+  if (!table) return;
+  const category = $('#history-filter')?.value || '';
+  const entries = state.historyEntries || [];
+  const rows = [];
+  entries.forEach((entry) => {
+    entry.changes.filter((change) => !category || historyCategory(change) === category).forEach((change) => {
+      const [label, badge] = HISTORY_CATEGORIES[historyCategory(change)];
+      rows.push(`<tr><td style="white-space:nowrap">${historyDate(entry.at)}</td><td>${esc(entry.userName || 'Usuario desconocido')}</td><td><span class="badge ${badge}">${label}</span></td><td>${historyDescription(change)}</td></tr>`);
+    });
+  });
+  const budget = state.db.budgets.find((item) => item.id === state.historyBudgetId);
+  const created = entries.find((entry) => entry.action === 'create');
+  const last = entries[0];
+  $('#history-count').textContent = `${rows.length} ${rows.length === 1 ? 'cambio' : 'cambios'}`;
+  $('#history-summary').innerHTML = budget
+    ? `${statusBadge(budget.status)} ${created ? `Creado por ${esc(created.userName)} (${historyDate(created.at)}).` : 'Creado antes de activar el historial.'}${last ? ` Último cambio: ${esc(last.userName)} (${historyDate(last.at)}).` : ''}`
+    : '';
+  table.innerHTML = rows.length
+    ? `<table><thead><tr><th>Fecha</th><th>Usuario</th><th>Tipo</th><th>Cambio</th></tr></thead><tbody>${rows.join('')}</tbody></table>`
+    : `<div class="empty">${category ? 'No hay cambios de este tipo.' : 'No hay cambios registrados. Los presupuestos creados antes de esta versión empiezan su historial con el próximo cambio.'}</div>`;
+}
+
+// ---------------------------------------------------------------------------
+// PLANTILLAS DE PROYECTO
+// Cualquier presupuesto existente puede marcarse como plantilla (isTemplate).
+// Al usar una plantilla se abre un presupuesto NUEVO con sus APUs, cantidades
+// y porcentajes; el proyecto original no se modifica.
+// ---------------------------------------------------------------------------
+
+function budgetTemplates() {
+  return state.db.budgets.filter((budget) => budget.isTemplate);
+}
+
+function templateCandidates() {
+  return state.db.budgets.filter((budget) => !budget.isTemplate && canEditBudget(budget));
+}
+
+function budgetFromTemplate(source) {
+  return {
+    name: `${source.name} (copia)`, type: source.type, location: source.location, date: today(), status: 'Borrador',
+    admin: source.admin, contingency: source.contingency, profit: source.profit, tax: source.tax,
+    lines: (source.lines || []).map((line) => ({ ...line }))
+  };
+}
+
+function renderProjectTemplates(kind = '', style = '') {
+  const canCreate = Auth.can('budgets:create');
+  const candidates = templateCandidates();
+  if (!canCreate && !budgetTemplates().length && !candidates.length) return '';
+  const list = budgetTemplates().filter((template) => !kind || (template.lines || []).some((line) => line.kind === kind));
+  const colors = ['template', 'template orange', 'template gold'];
+  const cards = list.map((template, index) => `<div class="card ${colors[index % 3]}"><div class="template-head"><h3>${esc(template.name)}</h3><span class="badge">${esc(template.type)}</span></div><p>${esc(template.code)} · ${esc(template.location)} · ${(template.lines || []).length} APUs · ${money(budgetCost(template).total)}</p><div class="inline">${canCreate ? `<button class="btn btn-soft" data-action="use-budget-template" data-id="${template.id}">Usar plantilla →</button>` : ''}${canEditBudget(template) ? `<button class="btn" data-action="remove-budget-template" data-id="${template.id}">Quitar de plantillas</button>` : ''}</div></div>`).join('');
+  const addButton = candidates.length ? '<button class="btn btn-soft" data-action="add-budget-template">+ Agregar proyecto como plantilla</button>' : '';
+  const empty = `<div class="empty">${kind ? 'Ningun proyecto plantilla usa APUs de esta seccion.' : 'Aun no hay proyectos guardados como plantilla.'}${candidates.length ? ' Usa "+ Agregar proyecto como plantilla" para elegir cualquiera de tus proyectos.' : ''}</div>`;
+  return `<section class="card" style="${style}"><div class="section-head"><div><h2>Plantillas de proyecto</h2><span class="muted small">Proyectos existentes que puedes reutilizar como punto de partida de un presupuesto nuevo.</span></div>${addButton}</div>${list.length ? `<div class="grid grid-3">${cards}</div>` : empty}</section>`;
+}
+
+function setBudgetTemplate(id, isTemplate) {
+  const budget = state.db.budgets.find((item) => item.id === id);
+  if (!budget || !canEditBudget(budget)) return deny();
+  if (Boolean(budget.isTemplate) === isTemplate) return;
+  budget.isTemplate = isTemplate;
+  saveDb(); closeModal(); renderView();
+  toast(isTemplate ? `"${budget.name}" ahora es una plantilla de proyecto.` : `"${budget.name}" ya no es plantilla.`);
+}
+
+function openAddTemplateModal() {
+  const candidates = templateCandidates();
+  if (!candidates.length) return toast('No hay proyectos disponibles para agregar como plantilla.', 'warn');
+  const showOwner = Auth.can('budgets:read:any');
+  const options = candidates.map((budget) => `<option value="${esc(budget.id)}">${esc(budget.code)} - ${esc(budget.name)}${showOwner && budget.ownerName ? ` (${esc(budget.ownerName)})` : ''}</option>`).join('');
+  openModal('Agregar proyecto como plantilla', `<form><div class="form-grid"><div class="field-group full"><label class="field-label" for="field-templateId">Proyecto *</label><select class="select" id="field-templateId" name="templateId" required>${options}</select><span class="muted small">El proyecto no cambia: solo queda disponible en "Usar plantilla" para crear presupuestos nuevos con sus mismos APUs, cantidades y porcentajes.</span></div></div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Agregar como plantilla</button></div></form>`, (formData) => setBudgetTemplate(formData.get('templateId'), true));
 }
 
 function renderPrices() {
   const all = Object.entries(resourceConfig).flatMap(([kind, config]) => collection(kind).map((item) => ({ ...item, kind, title: config.title })));
   const flagged = all.filter((item) => item.status === 'Revisar precio');
-  return `${renderPageHead('Actualizar precios', 'Precios vigentes, fuentes, cotizaciones e historial de cambios.', `<button class="btn" data-action="export-data">Exportar respaldo</button>${canImport() ? '<button class="btn btn-primary" data-action="import-data">Importar JSON</button>' : ''}`)}
+  return `${renderPageHead('Actualizar precios', 'Precios vigentes, fuentes, cotizaciones e historial de cambios.', `<button class="btn" data-action="export-data">Exportar respaldo</button>${bulkButtons()}${canImport() ? '<button class="btn" data-action="import-data">Importar JSON</button>' : ''}`)}
     <div class="grid grid-3"><div class="card stat"><span class="stat-label">Recursos registrados</span><strong class="stat-value">${all.length}</strong><span class="stat-note">Materiales y servicios</span></div><div class="card stat"><span class="stat-label">Por revisar</span><strong class="stat-value">${flagged.length}</strong><span class="stat-note note-warn">Requieren cotizacion</span></div><div class="card stat"><span class="stat-label">Ultima actualizacion</span><strong class="stat-value" style="font-size:18px">${all.map((item) => item.updated).sort().pop() || '-'}</strong><span class="stat-note">Fecha mas reciente</span></div></div>
     <section class="card" style="margin-top:18px"><div class="section-head"><h2>Alertas de actualizacion</h2><span class="badge badge-orange">${flagged.length} pendientes</span></div><div class="table-wrap"><table><thead><tr><th>Catalogo</th><th>Recurso</th><th>Precio actual</th><th>Proveedor</th><th>Ultima fecha</th><th>Accion</th></tr></thead><tbody>${flagged.length ? flagged.map((item) => `<tr><td>${esc(item.title)}</td><td><strong>${esc(item.name)}</strong><br><span class="muted small">${esc(item.spec || item.capacity || '')}</span></td><td>${money(item.price ?? item.rate)}</td><td>${esc(item.supplier || item.mode || item.route || '-')}</td><td>${esc(item.updated || '-')}</td><td><button class="table-action" data-action="edit-resource" data-kind="${item.kind}" data-id="${item.id}">Actualizar</button></td></tr>`).join('') : `<tr><td colspan="6"><div class="empty">No hay precios marcados para revision.</div></td></tr>`}</tbody></table></div></section>`;
 }
@@ -456,10 +694,22 @@ function fieldHtml(label, name, value = '', type = 'text', required = false, ext
 
 // Campo de solo lectura para la llave primaria (codigo). No se envia en el form
 // (los inputs disabled no se serializan); el codigo se asigna en el submit.
-function codeField(kind, item) {
+// Al crear, el codigo viene sugerido pero se puede cambiar (p. ej. el codigo del proveedor);
+// antes de guardar se valida que no exista ya en el catalogo.
+function codeField(kind, item, editableOnCreate = false) {
+  if (editableOnCreate && !(item && item.id)) {
+    return `<div class="field-group"><label class="field-label" for="field-code">Codigo * (unico, sugerido automaticamente)</label><input class="input" id="field-code" name="code" type="text" value="${esc(nextCode(kind))}" required maxlength="40" autocomplete="off"><span class="small" data-code-feedback style="color:var(--red, #b42318)"></span></div>`;
+  }
   const value = item && item.id ? item.code : nextCode(kind);
   const note = item && item.id ? 'Llave primaria - no editable' : 'Se asigna automaticamente';
   return `<div class="field-group"><label class="field-label">Codigo (${note})</label><input class="input" type="text" value="${esc(value)}" disabled style="background:var(--soft-blue);color:var(--muted);font-weight:700"></div>`;
+}
+
+// Busca otro registro del mismo catalogo con el mismo codigo (sin distinguir mayusculas ni espacios).
+function findDuplicateCode(kind, code, exceptId = null) {
+  const key = String(code || '').trim().toLowerCase();
+  if (!key) return null;
+  return collection(kind).find((item) => item.id !== exceptId && String(item.code || '').trim().toLowerCase() === key) || null;
 }
 
 function selectHtml(label, name, value, options, required = false) {
@@ -467,10 +717,11 @@ function selectHtml(label, name, value, options, required = false) {
 }
 
 function resourceForm(kind, item = {}) {
-  const unitOptions = resourceConfig[kind].units;
+  let unitOptions = resourceConfig[kind].units;
   const unitLabel = kind === 'labor' ? 'Jornal' : 'Unidad';
-  const unitValue = unitOptions.includes(item.unit) ? item.unit : unitOptions[0];
-  const common = `<div class="form-grid">${codeField(kind, item)}${fieldHtml('Nombre', 'name', item.name || '', 'text', true)}${fieldHtml('Categoria', 'category', item.category || '', 'text', true)}${selectHtml(unitLabel, 'unit', unitValue, unitOptions, true)}`;
+  const unitValue = item.unit || unitOptions[0];
+  if (item.unit && !unitOptions.includes(item.unit)) unitOptions = [...unitOptions, item.unit]; // unidades traidas desde Excel
+  const common = `<div class="form-grid">${codeField(kind, item, true)}${fieldHtml('Nombre', 'name', item.name || '', 'text', true)}${fieldHtml('Categoria', 'category', item.category || '', 'text', true)}${selectHtml(unitLabel, 'unit', unitValue, unitOptions, true)}`;
   let specific = '';
   if (kind === 'materials') specific = `${fieldHtml('Especificacion tecnica', 'spec', item.spec || '', 'text', true)}${fieldHtml('Marca / referencia', 'brand', item.brand || '')}${fieldHtml('Precio vigente', 'price', item.price || 0, 'number', true, 'min="0" step="0.01"')}${fieldHtml('Proveedor', 'supplier', item.supplier || '')}${fieldHtml('Region', 'region', item.region || '')}`;
   if (kind === 'labor') specific = `${fieldHtml('Tarifa / costo', 'rate', item.rate || 0, 'number', true, 'min="0" step="0.01"')}`;
@@ -485,12 +736,18 @@ function openResourceModal(kind, id = null) {
   const config = resourceConfig[kind];
   openModal(`${id ? 'Editar' : 'Nuevo'} ${config.singular}`, resourceForm(kind, item), (formData) => {
     const data = Object.fromEntries(formData.entries());
+    if (!id) {
+      data.code = String(data.code || '').trim();
+      if (!data.code) return toast('El codigo es obligatorio.', 'warn');
+      const duplicate = findDuplicateCode(kind, data.code);
+      if (duplicate) return toast(`No se puede guardar: el codigo ${duplicate.code} ya existe (${duplicate.name}).`, 'warn');
+    }
     const similar = collection(kind).find((resource) => resource.id !== id && (resource.name || '').toLowerCase() === data.name.toLowerCase() && (resource.spec || '') === (data.spec || ''));
     if (similar) return toast('No se puede guardar: ya existe un registro con el mismo nombre y especificacion.', 'warn');
     const numeric = ['price', 'rate'];
     numeric.forEach((field) => { if (data[field] !== undefined) data[field] = Number(data[field]); });
     data.id = id || uid(kind.slice(0, 2));
-    data.code = id ? item.code : nextCode(kind); // llave primaria: se conserva al editar, se genera al crear
+    if (id) data.code = item.code; // llave primaria: se conserva al editar; al crear se usa la validada arriba
     data.updated = today();
     if (id) {
       const index = collection(kind).findIndex((resource) => resource.id === id);
@@ -498,6 +755,19 @@ function openResourceModal(kind, id = null) {
     } else state.db[kind].push(kind === 'labor' ? normalizeDb({ labor: [data] }).labor[0] : data);
     saveDb(); closeModal(); renderView(); toast(id ? 'Registro actualizado.' : 'Registro creado correctamente.');
   });
+  // Aviso inmediato mientras se escribe el codigo.
+  const codeInput = $('#modal-root [name="code"]');
+  const feedback = $('#modal-root [data-code-feedback]');
+  if (codeInput && feedback) {
+    const check = () => {
+      const duplicate = findDuplicateCode(kind, codeInput.value);
+      const message = duplicate ? `Este codigo ya existe: ${duplicate.name}` : '';
+      feedback.textContent = message;
+      codeInput.setCustomValidity(message);
+    };
+    codeInput.addEventListener('input', check);
+    check();
+  }
 }
 
 // Formulario reducido: el rol de precios solo modifica el precio/tarifa y la marca "Revisar precio".
@@ -661,7 +931,7 @@ function openActivityModal(kind, id = null, templateName = '') {
   wireResourceRows($('#modal-root'));
 }
 
-function budgetForm(budget = {}) {
+function budgetForm(budget = {}, templateId = '') {
   const allActivities = [...state.db.substations.map((item) => ({ ...item, kind: 'substations', label: `Subestacion - ${item.code} - ${item.name}` })), ...state.db.lines.map((item) => ({ ...item, kind: 'lines', label: `Linea ${item.family} - ${item.code} - ${item.name}` }))]
     .sort((a, b) => a.code.localeCompare(b.code));
   const selected = new Map((budget.lines || []).map((line) => [`${line.kind}:${line.activityId}`, line.qty]));
@@ -670,20 +940,40 @@ function budgetForm(budget = {}) {
     const search = `${activity.label} ${activity.code} ${activity.name} ${activity.family || ''} ${activity.category || ''}`.toLocaleLowerCase();
     return `<label class="budget-activity-row" data-budget-activity data-search="${esc(search)}"><input type="checkbox" name="activity" value="${key}" ${selected.has(key) ? 'checked' : ''}><span>${esc(activity.label)}<br><small class="muted">${money(activityCost(activity.kind, activity))} / ${esc(activity.unit)}</small></span><input class="input" name="qty-${key}" type="number" min="0" step="0.01" value="${selected.get(key) ?? 1}" placeholder="Cantidad"></label>`;
   }).join('');
-  return `<form><div class="form-grid">${fieldHtml('Nombre del proyecto', 'name', budget.name || '', 'text', true)}${fieldHtml('Tipo de proyecto', 'type', budget.type || 'Subestacion AT', 'text', true)}${fieldHtml('Ubicacion', 'location', budget.location || '', 'text', true)}${fieldHtml('Fecha', 'date', budget.date || today(), 'date', true)}${fieldHtml('Administracion (%)', 'admin', budget.admin ?? 15, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Imprevistos (%)', 'contingency', budget.contingency ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Utilidad (%)', 'profit', budget.profit ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('IVA sobre utilidad (%)', 'tax', budget.tax ?? 19, 'number', true, 'min="0" step="0.1"')}${selectHtml('Estado del proyecto', 'status', budget.status || 'Borrador', BUDGET_STATUSES, true)}<div class="field-group full"><label class="field-label" for="budget-activity-search">APUs del presupuesto</label><div class="card budget-activity-list"><div class="budget-activity-search-panel"><div><strong>Buscar APUs</strong><span class="muted small" id="budget-activity-count">${allActivities.length} APUs disponibles</span></div><button type="button" class="table-action" id="clear-budget-activity-search" hidden>Limpiar</button></div><input class="input" id="budget-activity-search" type="search" placeholder="Código, nombre, familia o categoría" autocomplete="off" aria-label="Buscar APUs del presupuesto">${activityRows}<p class="empty budget-activity-empty" hidden>No se encontraron APUs.</p></div></div></div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar presupuesto</button></div></form>`;
+  const templates = budgetTemplates();
+  const templatePicker = !budget.id && templates.length ? `<div class="field-group full"><label class="field-label" for="budget-template-select">Partir de una plantilla</label><select class="select" id="budget-template-select"><option value="">Presupuesto en blanco</option>${templates.map((template) => `<option value="${esc(template.id)}" ${template.id === templateId ? 'selected' : ''}>${esc(template.code)} - ${esc(template.name)}</option>`).join('')}</select><span class="muted small">Carga los APUs, cantidades y porcentajes del proyecto elegido. Luego puedes ajustarlos.</span></div>` : '';
+  const templateCheck = `<div class="field-group full"><label class="inline-check"><input type="checkbox" name="isTemplate" ${budget.isTemplate ? 'checked' : ''}> Guardar este proyecto como plantilla (aparecera en "Usar plantilla")</label></div>`;
+  return `<form><div class="form-grid">${templatePicker}${fieldHtml('Nombre del proyecto', 'name', budget.name || '', 'text', true)}${fieldHtml('Tipo de proyecto', 'type', budget.type || 'Subestacion AT', 'text', true)}${fieldHtml('Ubicacion', 'location', budget.location || '', 'text', true)}${fieldHtml('Fecha', 'date', budget.date || today(), 'date', true)}${fieldHtml('Administracion (%)', 'admin', budget.admin ?? 15, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Imprevistos (%)', 'contingency', budget.contingency ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('Utilidad (%)', 'profit', budget.profit ?? 5, 'number', true, 'min="0" step="0.1"')}${fieldHtml('IVA sobre utilidad (%)', 'tax', budget.tax ?? 19, 'number', true, 'min="0" step="0.1"')}${selectHtml('Estado del proyecto', 'status', budget.status || 'Borrador', BUDGET_STATUSES, true)}<div class="field-group full"><label class="field-label" for="budget-activity-search">APUs del presupuesto</label><div class="card budget-activity-list"><div class="budget-activity-search-panel"><div><strong>Buscar APUs</strong><span class="muted small" id="budget-activity-count">${allActivities.length} APUs disponibles</span></div><button type="button" class="table-action" id="clear-budget-activity-search" hidden>Limpiar</button></div><input class="input" id="budget-activity-search" type="search" placeholder="Código, nombre, familia o categoría" autocomplete="off" aria-label="Buscar APUs del presupuesto">${activityRows}<p class="empty budget-activity-empty" hidden>No se encontraron APUs.</p></div></div>${templateCheck}</div><div class="form-footer"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar presupuesto</button></div></form>`;
 }
 
-function openBudgetModal(id = null) {
+function openBudgetModal(id = null, templateId = null) {
   const budget = id ? state.db.budgets.find((item) => item.id === id) : {};
-  openModal(`${id ? 'Editar' : 'Nuevo'} presupuesto`, budgetForm(budget), (formData, form) => {
+  const template = !id && templateId ? state.db.budgets.find((item) => item.id === templateId && item.isTemplate) : null;
+  const title = id ? 'Editar presupuesto' : template ? `Nuevo presupuesto desde plantilla: ${esc(template.name)}` : 'Nuevo presupuesto';
+  openModal(title, withBudgetPrices(budget, () => budgetForm(template ? budgetFromTemplate(template) : budget, template ? template.id : '')), (formData, form) => {
     const data = Object.fromEntries(formData.entries());
+    if (id && isFrozenBudget(budget)) {
+      // Congelado: solo cambia el estado (y la marca de plantilla); APUs, cantidades y precios se conservan.
+      const record = { ...budget, status: data.status || budget.status, isTemplate: data.isTemplate === 'on' };
+      state.db.budgets[state.db.budgets.findIndex((item) => item.id === id)] = record;
+      saveDb(); closeModal(); renderView();
+      return toast(isFrozenBudget(record) ? 'Presupuesto actualizado. Sus precios siguen congelados.' : `Estado cambiado a "${record.status}". El presupuesto vuelve a usar los precios actuales y ya se puede editar.`);
+    }
     const lines = [...form.querySelectorAll('input[name="activity"]:checked')].map((input) => { const [kind, activityId] = input.value.split(':'); return { kind, activityId, qty: Number(form.querySelector(`[name="qty-${kind}:${activityId}"]`)?.value) || 1 }; });
     if (!lines.length) return toast('Selecciona al menos una actividad para el presupuesto.', 'warn');
-    const record = { ...(id ? budget : { ownerId: Auth.user.id, ownerName: Auth.user.name }), id: id || uid('budget'), code: budget.code || `PP-${new Date().getFullYear()}-${String(state.db.budgets.length + 1).padStart(3, '0')}`, name: data.name, type: data.type, location: data.location, date: data.date, status: data.status || budget.status || 'Borrador', admin: Number(data.admin) || 0, contingency: Number(data.contingency) || 0, profit: Number(data.profit) || 0, tax: Number(data.tax) || 0, lines };
+    const record = { ...(id ? budget : { ownerId: Auth.user.id, ownerName: Auth.user.name }), id: id || uid('budget'), code: budget.code || `PP-${new Date().getFullYear()}-${String(state.db.budgets.length + 1).padStart(3, '0')}`, name: data.name, type: data.type, location: data.location, date: data.date, status: data.status || budget.status || 'Borrador', admin: Number(data.admin) || 0, contingency: Number(data.contingency) || 0, profit: Number(data.profit) || 0, tax: Number(data.tax) || 0, isTemplate: data.isTemplate === 'on', lines };
     if (id) state.db.budgets[state.db.budgets.findIndex((item) => item.id === id)] = record; else state.db.budgets.push(record);
     saveDb(); closeModal(); renderView(); toast(id ? 'Presupuesto actualizado.' : 'Presupuesto creado correctamente.');
   });
   const root = $('#modal-root');
+  if (id && isFrozenBudget(budget)) {
+    const form = $('form', root);
+    $$('input, select', form).forEach((element) => { if (!['status', 'isTemplate'].includes(element.name)) element.disabled = true; });
+    const taken = budget.priceSnapshot?.takenAt ? new Date(budget.priceSnapshot.takenAt).toLocaleDateString('es-CO') : '';
+    form.insertAdjacentHTML('afterbegin', `<div class="card" style="margin-bottom:14px;border-left:4px solid var(--gold)"><strong>Precios congelados</strong><p class="muted small" style="margin:4px 0 0">Este presupuesto esta en "${esc(budget.status)}" y conserva los precios${taken ? ` del ${esc(taken)}` : ''}, aunque se actualicen los catalogos. Para modificarlo o actualizar sus precios cambia el estado a Borrador, Preliminar o En revision.</p></div>`);
+  }
+  const templateSelect = $('#budget-template-select', root);
+  if (templateSelect) templateSelect.addEventListener('change', () => openBudgetModal(null, templateSelect.value || null));
   const search = $('#budget-activity-search', root);
   const rows = $$('[data-budget-activity]', root);
   const count = $('#budget-activity-count', root);
@@ -723,7 +1013,7 @@ function changeBudgetStatus(id, status) {
   budget.status = status;
   saveDb();
   renderView();
-  toast(`Estado del proyecto actualizado a "${status}".`);
+  toast(`Estado del proyecto actualizado a "${status}".${isFrozenBudget(budget) ? ' Sus precios quedan congelados.' : ''}`);
 }
 
 function exportData() {
@@ -1148,7 +1438,7 @@ function exportBudgetToExcel(id) {
   if (typeof XLSX === 'undefined') return toast('El generador de Excel no cargo. Recarga la pagina con conexion a internet (se necesita la primera vez).', 'warn');
   if (!budget.lines.length) return toast('Este presupuesto no tiene actividades para exportar.', 'warn');
   try {
-    const wb = buildBudgetWorkbook(budget);
+    const wb = withBudgetPrices(budget, () => buildBudgetWorkbook(budget));
     XLSX.writeFile(wb, `presupuesto-${budget.code}-${today()}.xlsx`);
     toast('Presupuesto exportado: libro con parametros, APUs y resumen.');
   } catch (error) {
@@ -1279,11 +1569,18 @@ function handleAction(action, data = {}) {
     return target && canEditBudget(target) ? openBudgetModal(data.id) : deny();
   }
   if (action === 'delete-budget') return deleteBudget(data.id);
+  if (action === 'budget-history') { state.historyBudgetId = data.id; return setView('history'); }
+  if (action === 'use-budget-template') return Auth.can('budgets:create') ? openBudgetModal(null, data.id) : deny();
+  if (action === 'add-budget-template') return openAddTemplateModal();
+  if (action === 'mark-budget-template') return setBudgetTemplate(data.id, true);
+  if (action === 'remove-budget-template') return setBudgetTemplate(data.id, false);
   if (action.endsWith('-user')) return handleUserAction(action, data);
   if (action === 'export-budget-excel') return exportBudgetToExcel(data.id);
   if (action === 'export-catalogs-excel') return exportCatalogsToExcel();
   if (action === 'export-data') return exportData();
   if (action === 'import-data') return importData();
+  if (action === 'import-catalog-excel') return CatalogImport.importCatalogExcel(data.kind || null);
+  if (action === 'download-catalog-template') return CatalogImport.downloadCatalogTemplate(data.kind || null);
   if (action === 'report-budget') { setView('budgets'); return toast('Selecciona un presupuesto para revisar su detalle.'); }
 }
 

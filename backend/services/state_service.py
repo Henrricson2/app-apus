@@ -28,7 +28,11 @@ from .resource_service import resource_exists
 PERFORMANCE_RESOURCE_TYPES = {'labor', 'equipment', 'transport'}
 ACTIVITY_SECTIONS = ('substations', 'lines')
 SECTIONS = (*RESOURCE_TYPES, *ACTIVITY_SECTIONS, 'budgets')
-META_KEYS = {'ownerId', 'ownerName', 'createdAt', 'updatedAt'}   # los asigna el servidor
+META_KEYS = {'ownerId', 'ownerName', 'createdAt', 'updatedAt', 'priceSnapshot'}   # los asigna el servidor
+# En estos estados el presupuesto queda congelado: conserva la foto de precios tomada al
+# entrar en ellos y solo se puede cambiar su estado (o su marca de plantilla).
+FROZEN_STATUSES = {'Aprobado', 'Enviado', 'Cerrado'}
+FROZEN_EDITABLE = {'status', 'is_template'}
 PRICE_ONLY_FIELDS = {'price', 'updated', 'status'}
 PRICE_ONLY_STATUSES = {'Activo', 'Revisar precio'}
 _REMOVED = object()
@@ -48,7 +52,7 @@ EXTRA_COLUMNS = {
 CLIENT_ALIASES = {'technical_specification': 'spec'}
 FIXED_UNITS = {'labor': 'jornal', 'transport': 'viaje'}
 ACTIVITY_COLUMNS = ('code', 'name', 'category', 'unit', 'family', 'version', 'status', 'updated')
-BUDGET_COLUMNS = ('code', 'name', 'type', 'location', 'date', 'status', 'admin', 'contingency', 'profit', 'tax')
+BUDGET_COLUMNS = ('code', 'name', 'type', 'location', 'date', 'status', 'admin', 'contingency', 'profit', 'tax', 'is_template')
 BUDGET_NUMBERS = ('admin', 'contingency', 'profit', 'tax')
 
 
@@ -89,17 +93,59 @@ def _read_resources(connection, resource_type):
     return items
 
 
+def _activity_item(connection, activity):
+    item = {key: activity[key] for key in ('id', *ACTIVITY_COLUMNS)}
+    item['resources'] = []
+    for resource in connection.execute('SELECT quantity, performance, resource_id, resource_type FROM apu_items WHERE activity_id = ? ORDER BY id', (activity['id'],)):
+        entry = {'type': resource['resource_type'], 'id': resource['resource_id'], 'qty': resource['quantity']}
+        entry['applyPerformance'] = resource['resource_type'] in PERFORMANCE_RESOURCE_TYPES
+        entry['performance'] = (resource['performance'] or 1) if entry['applyPerformance'] else None
+        item['resources'].append(entry)
+    return item
+
+
 def _read_activities(connection, state):
     for activity in connection.execute('SELECT * FROM activities ORDER BY code').fetchall():
         target = 'lines' if activity['code'].startswith('LIN-') else 'substations'
-        item = {key: activity[key] for key in ('id', *ACTIVITY_COLUMNS)}
-        item['resources'] = []
-        for resource in connection.execute('SELECT quantity, performance, resource_id, resource_type FROM apu_items WHERE activity_id = ? ORDER BY id', (activity['id'],)):
-            entry = {'type': resource['resource_type'], 'id': resource['resource_id'], 'qty': resource['quantity']}
-            entry['applyPerformance'] = resource['resource_type'] in PERFORMANCE_RESOURCE_TYPES
-            entry['performance'] = (resource['performance'] or 1) if entry['applyPerformance'] else None
-            item['resources'].append(entry)
-        state[target].append(item)
+        state[target].append(_activity_item(connection, activity))
+
+
+# --- Foto de precios (presupuestos congelados) -------------------------------------------
+
+def build_price_snapshot(connection, budget_id):
+    """APU y recursos que usa el presupuesto, con sus precios de este momento."""
+    snapshot = {'takenAt': now_iso(), **{section: [] for section in (*RESOURCE_TYPES, *ACTIVITY_SECTIONS)}}
+    wanted = {resource_type: set() for resource_type in RESOURCE_TYPES}
+    for line in connection.execute('SELECT DISTINCT activity_id, activity_kind FROM budget_items WHERE budget_id = ?', (budget_id,)).fetchall():
+        activity = connection.execute('SELECT * FROM activities WHERE id = ?', (line['activity_id'],)).fetchone()
+        if activity is None or line['activity_kind'] not in ACTIVITY_SECTIONS:
+            continue
+        item = _activity_item(connection, activity)
+        snapshot[line['activity_kind']].append(item)
+        for resource in item['resources']:
+            if resource['type'] in wanted:
+                wanted[resource['type']].add(resource['id'])
+    for resource_type, ids in wanted.items():
+        if ids:
+            snapshot[resource_type] = [item for item in _read_resources(connection, resource_type) if item['id'] in ids]
+    return snapshot
+
+
+def _store_price_snapshot(connection, budget_id):
+    snapshot = build_price_snapshot(connection, budget_id)
+    connection.execute('UPDATE budgets SET price_snapshot_json = ? WHERE id = ?', (json.dumps(snapshot, ensure_ascii=False), budget_id))
+
+
+def snapshot_frozen_budgets(connection):
+    """Congela con los precios actuales los presupuestos aprobados que aún no tienen foto (migración)."""
+    placeholders = ', '.join('?' * len(FROZEN_STATUSES))
+    for row in connection.execute(f'SELECT id FROM budgets WHERE price_snapshot_json IS NULL AND status IN ({placeholders})', tuple(FROZEN_STATUSES)).fetchall():
+        _store_price_snapshot(connection, row['id'])
+
+
+def _stored_budget_lines(connection, budget_id):
+    return sorted((row['activity_kind'], row['activity_id'], row['quantity'])
+                  for row in connection.execute('SELECT activity_kind, activity_id, quantity FROM budget_items WHERE budget_id = ?', (budget_id,)))
 
 
 # --- Escritura: cálculo de cambios ---------------------------------------------------
@@ -109,14 +155,15 @@ def save_state(actor, base, state):
     if not isinstance(state, dict):
         raise ValidationError('Estado inválido.')
     operations = _collect_operations(base if isinstance(base, dict) else {}, state)
-    adjustments = {}
+    adjustments, indirect = {}, {}
     if not operations:
         return {'ok': True, 'adjustments': adjustments}
     try:
         with connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
             for operation in operations:
-                _apply(connection, actor, operation, adjustments)
+                _apply(connection, actor, operation, adjustments, indirect)
+            _flush_indirect_history(connection, actor, indirect)
     except sqlite3.IntegrityError as error:
         if 'UNIQUE' in str(error):
             raise ConflictError('Ya existe un registro con ese código. Recarga la página e inténtalo de nuevo.') from None
@@ -164,11 +211,11 @@ def _require(actor, permission, subject):
         raise ForbiddenError(f'No tienes permiso para modificar {subject}.')
 
 
-def _apply(connection, actor, operation, adjustments):
+def _apply(connection, actor, operation, adjustments, indirect):
     if operation.section in RESOURCE_TYPES:
-        _apply_resource(connection, actor, operation)
+        _apply_resource(connection, actor, operation, indirect)
     elif operation.section in ACTIVITY_SECTIONS:
-        _apply_activity(connection, actor, operation)
+        _apply_activity(connection, actor, operation, indirect)
     else:
         _apply_budget(connection, actor, operation, adjustments)
 
@@ -217,7 +264,7 @@ def _stored_resource_values(resource_type, row):
     return columns, json.loads(row['extra_json'] or '{}')
 
 
-def _apply_resource(connection, actor, operation):
+def _apply_resource(connection, actor, operation, indirect):
     resource_type, item_id = operation.section, operation.id
     table = RESOURCE_TABLES[resource_type]
     current = connection.execute(f'SELECT * FROM {table} WHERE id = ?', (item_id,)).fetchone()
@@ -225,6 +272,7 @@ def _apply_resource(connection, actor, operation):
     if operation.kind == 'delete':
         _require(actor, 'catalog:write', 'los catálogos')
         if current:
+            _note_resource_change(connection, indirect, resource_type, current, [{'change': 'deleted'}])
             connection.execute(f'DELETE FROM {table} WHERE id = ?', (item_id,))
             connection.execute('DELETE FROM apu_items WHERE resource_type = ? AND resource_id = ?', (resource_type, item_id))
         return
@@ -234,6 +282,7 @@ def _apply_resource(connection, actor, operation):
         if operation.kind == 'update':
             raise ConflictError('El registro ya no existe. Recarga la página.')
         _require(actor, 'catalog:write', 'los catálogos')
+        _ensure_unique_code(connection, resource_type, columns['code'], item_id)
         names = ', '.join(('id', *columns, 'extra_json'))
         connection.execute(f'INSERT INTO {table} ({names}) VALUES ({", ".join("?" * (len(columns) + 2))})',
                            (item_id, *columns.values(), json.dumps(extra, ensure_ascii=False)))
@@ -249,8 +298,14 @@ def _apply_resource(connection, actor, operation):
     if not changed and not changed_extra:
         return
     _authorize_resource_update(actor, changed, changed_extra, current)
+    if 'code' in changed:
+        _ensure_unique_code(connection, resource_type, changed['code'], item_id)
     if changed:
         connection.execute(f'UPDATE {table} SET {", ".join(f"{column} = ?" for column in changed)} WHERE id = ?', (*changed.values(), item_id))
+        field_changes = [{'change': 'field', 'field': column, 'from': current[column], 'to': value}
+                         for column, value in changed.items() if column in TRACKED_RESOURCE_FIELDS and current[column] != value]
+        if field_changes:
+            _note_resource_change(connection, indirect, resource_type, current, field_changes)
     if changed_extra:
         stored = json.loads(current['extra_json'] or '{}')
         for key, value in changed_extra.items():
@@ -259,6 +314,17 @@ def _apply_resource(connection, actor, operation):
             else:
                 stored[key] = value
         connection.execute(f'UPDATE {table} SET extra_json = ? WHERE id = ?', (json.dumps(stored, ensure_ascii=False), item_id))
+
+
+def _ensure_unique_code(connection, resource_type, code, item_id):
+    """El código es único por catálogo, sin distinguir mayúsculas ni espacios al inicio/final."""
+    table = RESOURCE_TABLES[resource_type]
+    clean = str(code).strip()
+    if not clean:
+        raise ValidationError('El código es obligatorio.')
+    duplicate = connection.execute(f'SELECT code, name FROM {table} WHERE lower(trim(code)) = lower(?) AND id <> ?', (clean, item_id)).fetchone()
+    if duplicate:
+        raise ConflictError(f'El código "{clean}" ya existe en {RESOURCE_TYPES[resource_type]} ({duplicate["name"]}). No se guardó ningún cambio.')
 
 
 def _authorize_resource_update(actor, changed, changed_extra, current):
@@ -301,7 +367,7 @@ def _activity_values(item):
     return columns, entries
 
 
-def _apply_activity(connection, actor, operation):
+def _apply_activity(connection, actor, operation, indirect):
     item_id = operation.id
     current = connection.execute('SELECT * FROM activities WHERE id = ?', (item_id,)).fetchone()
     _require(actor, 'apu:write', 'los APU')
@@ -328,6 +394,7 @@ def _apply_activity(connection, actor, operation):
         reference_columns = {column: current[column] for column in columns}
         reference_entries = None
     changed = {column: value for column, value in columns.items() if reference_columns.get(column) != value}
+    _note_activity_change(connection, indirect, current, changed, entries if reference_entries is None or reference_entries != entries else None)
     if changed:
         connection.execute(f'UPDATE activities SET {", ".join(f"{column} = ?" for column in changed)} WHERE id = ?', (*changed.values(), item_id))
     if reference_entries is None or reference_entries != entries:
@@ -352,6 +419,7 @@ def _budget_values(item):
                'location': _text(item, 'location'), 'date': _text(item, 'date'), 'status': _text(item, 'status') or 'Borrador'}
     for key in BUDGET_NUMBERS:
         columns[key] = _number(item.get(key, 0), key)
+    columns['is_template'] = 1 if item.get('isTemplate') is True else 0
     lines = {}
     if not isinstance(item.get('lines', []), list):
         raise ValidationError('Las líneas del presupuesto no son válidas.')
@@ -384,6 +452,12 @@ def _apply_budget(connection, actor, operation, adjustments):
         connection.execute(f'INSERT INTO budgets ({names}) VALUES ({", ".join("?" * (len(columns) + 5))})',
                            (item_id, *columns.values(), owner_id, stamp, stamp, actor['id']))
         _replace_budget_lines(connection, item_id, lines)
+        changes = [{'type': 'created', 'code': columns['code'], 'name': columns['name'], 'status': columns['status'],
+                    'lines': len(lines), 'isTemplate': bool(columns['is_template'])}]
+        if columns['status'] in FROZEN_STATUSES:
+            _store_price_snapshot(connection, item_id)
+            changes.append({'type': 'prices', 'change': 'frozen'})
+        _record_history(connection, actor, item_id, 'create', changes, stamp)
         return
 
     budget_service.authorize(actor, current['created_by'], 'update')
@@ -395,12 +469,133 @@ def _apply_budget(connection, actor, operation, adjustments):
     # El código es la llave visible del presupuesto: no se modifica al editar.
     changed = {column: value for column, value in columns.items() if column != 'code' and reference_columns.get(column) != value}
     lines_changed = reference_lines is None or reference_lines != lines
+    was_frozen, frozen_now = current['status'] in FROZEN_STATUSES, columns['status'] in FROZEN_STATUSES
+    if was_frozen and frozen_now:
+        if lines_changed and lines == _stored_budget_lines(connection, item_id):
+            lines_changed = False
+        if lines_changed or any(column not in FROZEN_EDITABLE for column in changed):
+            raise ConflictError(f'El presupuesto está en estado "{current["status"]}" y sus precios están congelados. '
+                                'Cámbialo a Borrador, Preliminar o En revision para modificarlo.')
     if not changed and not lines_changed:
         return
+    changes = _field_changes(current, changed)
+    if lines_changed:
+        changes += _line_changes(connection, _stored_budget_lines(connection, item_id), lines)
     connection.execute(f'UPDATE budgets SET {", ".join(f"{column} = ?" for column in (*changed, "updated_at", "updated_by"))} WHERE id = ?',
                        (*changed.values(), stamp, actor['id'], item_id))
     if lines_changed:
         _replace_budget_lines(connection, item_id, lines)
+    if not frozen_now:
+        connection.execute('UPDATE budgets SET price_snapshot_json = NULL WHERE id = ?', (item_id,))
+        if current['price_snapshot_json'] is not None:
+            changes.append({'type': 'prices', 'change': 'unfrozen'})
+    elif not was_frozen or current['price_snapshot_json'] is None:
+        _store_price_snapshot(connection, item_id)
+        changes.append({'type': 'prices', 'change': 'frozen'})
+    if changes:
+        _record_history(connection, actor, item_id, 'update', changes, stamp)
+
+
+# Historial de cambios ------------------------------------------------------------------------
+
+# Cambios de catálogo que se anotan en los presupuestos que usan el recurso.
+TRACKED_RESOURCE_FIELDS = ('price', 'name', 'unit', 'status')
+TRACKED_ACTIVITY_FIELDS = ('name', 'unit', 'status')
+
+
+def _affected_budgets(connection, activity_ids):
+    """Presupuestos NO congelados que usan alguno de esos APU (a los congelados no les afectan los cambios)."""
+    activity_ids = list(activity_ids)
+    if not activity_ids:
+        return []
+    marks = ', '.join('?' * len(activity_ids))
+    frozen = ', '.join('?' * len(FROZEN_STATUSES))
+    return [row['id'] for row in connection.execute(
+        f'''SELECT DISTINCT b.id FROM budgets b JOIN budget_items bi ON bi.budget_id = b.id
+            WHERE bi.activity_id IN ({marks}) AND b.status NOT IN ({frozen})''', (*activity_ids, *FROZEN_STATUSES))]
+
+
+def _note_resource_change(connection, indirect, resource_type, current, field_changes):
+    activities = connection.execute('''SELECT a.id, a.code, a.name FROM apu_items ai JOIN activities a ON a.id = ai.activity_id
+                                       WHERE ai.resource_type = ? AND ai.resource_id = ? ORDER BY a.code''', (resource_type, current['id'])).fetchall()
+    used_by = {row['id']: row['code'] for row in activities}
+    for budget_id in _affected_budgets(connection, used_by):
+        apus = [code for activity_id, code in used_by.items() if connection.execute(
+            'SELECT 1 FROM budget_items WHERE budget_id = ? AND activity_id = ?', (budget_id, activity_id)).fetchone()]
+        for change in field_changes:
+            indirect.setdefault(budget_id, []).append({'type': 'catalog', 'resourceType': resource_type, 'resourceId': current['id'],
+                                                       'code': current['code'], 'name': current['name'], 'unit': current['unit'], 'apus': apus, **change})
+
+
+def _resource_label(connection, resource_type, resource_id):
+    if resource_type not in RESOURCE_TABLES:
+        return {'code': '', 'name': resource_id, 'unit': ''}
+    row = connection.execute(f'SELECT code, name, unit FROM {RESOURCE_TABLES[resource_type]} WHERE id = ?', (resource_id,)).fetchone()
+    return {'code': row['code'], 'name': row['name'], 'unit': row['unit']} if row else {'code': '', 'name': 'Recurso eliminado', 'unit': ''}
+
+
+def _note_activity_change(connection, indirect, current, changed, new_entries):
+    budgets = _affected_budgets(connection, [current['id']])
+    if not budgets:
+        return
+    base = {'type': 'apu', 'activityId': current['id'], 'code': current['code'], 'name': current['name']}
+    changes = [{**base, 'change': 'field', 'field': column, 'from': current[column], 'to': value}
+               for column, value in changed.items() if column in TRACKED_ACTIVITY_FIELDS and current[column] != value]
+    if new_entries is not None:
+        old = {(row['resource_type'], row['resource_id']): (row['quantity'], row['performance']) for row in connection.execute(
+            'SELECT resource_type, resource_id, quantity, performance FROM apu_items WHERE activity_id = ?', (current['id'],))}
+        new = {(resource_type, resource_id): (quantity, performance) for resource_type, resource_id, quantity, performance in new_entries
+               if resource_exists(connection, resource_type, resource_id)}
+        for key in sorted({*old, *new}):
+            before, after = old.get(key), new.get(key)
+            if before == after:
+                continue
+            change = 'resource-added' if before is None else 'resource-removed' if after is None else 'resource-quantity'
+            changes.append({**base, 'change': change, 'resourceType': key[0], 'resource': _resource_label(connection, *key),
+                            'from': before[0] if before else None, 'to': after[0] if after else None,
+                            'performanceFrom': before[1] if before else None, 'performanceTo': after[1] if after else None})
+    for budget_id in budgets:
+        indirect.setdefault(budget_id, []).extend(changes)
+
+
+def _flush_indirect_history(connection, actor, indirect):
+    stamp = now_iso()
+    for budget_id, changes in indirect.items():
+        if changes and connection.execute('SELECT 1 FROM budgets WHERE id = ?', (budget_id,)).fetchone():
+            _record_history(connection, actor, budget_id, 'update', changes, stamp)
+
+def _record_history(connection, actor, budget_id, action, changes, stamp):
+    connection.execute('INSERT INTO budget_history(budget_id, changed_at, user_id, user_name, action, changes_json) VALUES (?, ?, ?, ?, ?, ?)',
+                       (budget_id, stamp, actor['id'], actor.get('name') or '', action, json.dumps(changes, ensure_ascii=False)))
+
+
+def _field_changes(current, changed):
+    """Cambios de campos frente a lo guardado en la base (no frente a lo que vio el cliente)."""
+    changes = []
+    for column, value in changed.items():
+        before = current[column]
+        if column == 'is_template':
+            before, value = bool(before), bool(value)
+        if before != value:
+            changes.append({'type': 'field', 'field': 'isTemplate' if column == 'is_template' else column, 'from': before, 'to': value})
+    return changes
+
+
+def _line_changes(connection, old_lines, new_lines):
+    """APU agregados, quitados o con otra cantidad."""
+    before = {(kind, activity_id): qty for kind, activity_id, qty in old_lines}
+    after = {(kind, activity_id): qty for kind, activity_id, qty in new_lines}
+    changes = []
+    for key in sorted({*before, *after}):
+        old, new = before.get(key), after.get(key)
+        if old == new:
+            continue
+        change = 'added' if old is None else 'removed' if new is None else 'quantity'
+        activity = connection.execute('SELECT code, name, unit FROM activities WHERE id = ?', (key[1],)).fetchone()
+        changes.append({'type': 'line', 'change': change, 'kind': key[0], 'activityId': key[1],
+                        'code': activity['code'] if activity else '', 'name': activity['name'] if activity else 'APU eliminado',
+                        'unit': activity['unit'] if activity else '', 'from': old, 'to': new})
+    return changes
 
 
 def _creation_owner(connection, actor, item):

@@ -40,9 +40,16 @@ def get_budget(request):
         return Response(200, budget_service.get_budget(connection, actor, request.params['id']))
 
 
+def get_budget_history(request):
+    actor = require_auth(request)
+    with connect() as connection:
+        return Response(200, budget_service.get_history(connection, actor, request.params['id']))
+
+
 def register(router):
     router.add('GET', '/api/state', get_state)
     router.add('PUT', '/api/state', put_state)
     router.add('GET', '/api/resources', get_resources)
     router.add('GET', '/api/budgets', list_budgets)
     router.add('GET', '/api/budgets/<id>', get_budget)
+    router.add('GET', '/api/budgets/<id>/history', get_budget_history)
