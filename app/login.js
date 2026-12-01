@@ -1,4 +1,9 @@
 (() => {
+  // En GitHub Pages (sin servidor) no hay login: se entra directo a la demostración.
+  if (/\.github\.io$/i.test(window.location.hostname)) {
+    window.location.replace('./');
+    return;
+  }
   const form = document.getElementById('login-form');
   const email = document.getElementById('login-email');
   const password = document.getElementById('login-password');

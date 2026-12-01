@@ -45,9 +45,10 @@
         <button class="nav-item" data-view="reports" data-perm="summary:read:any summary:read:own"><span class="nav-icon">▥</span> Reportes</button>
       </div>
 
-      <div class="nav-group" data-perm="users:manage">
+      <div class="nav-group" data-perm="users:manage budgets:read:any budgets:read:own">
         <span class="nav-label">Administracion</span>
         <button class="nav-item" data-view="users" data-perm="users:manage"><span class="nav-icon">☺</span> Usuarios</button>
+        <button class="nav-item" data-view="history" data-perm="budgets:read:any budgets:read:own"><span class="nav-icon">◷</span> Historial de cambios</button>
       </div>
 
       <div class="sidebar-footer">
@@ -78,9 +79,10 @@
   <div id="modal-root" class="modal-root" hidden></div>
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
-  <script src="auth.js?v=20260918-auth4"></script>
+  <script src="auth.js?v=20261201-demo1"></script>
   <script src="xlsx-mini.js"></script>
-  <script src="app.js?v=20260918-auth4"></script>
+  <script src="app.js?v=20261201-hist4"></script>
+  <script src="catalog-import.js?v=20261201-excel1"></script>
   <script src="users-admin.js?v=20260918-auth4"></script>
 </body>
 </html>

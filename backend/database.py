@@ -122,6 +122,8 @@ def init_database():
         from .auth.models import seed_roles_and_permissions, adopt_orphan_budgets
         seed_roles_and_permissions(connection)
         adopt_orphan_budgets(connection)
+        from .services.state_service import snapshot_frozen_budgets
+        snapshot_frozen_budgets(connection)
 
 
 def _migrate_budget_ownership(connection):
@@ -134,6 +136,12 @@ def _migrate_budget_ownership(connection):
         connection.execute("ALTER TABLE budgets ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
     if 'updated_by' not in columns:
         connection.execute('ALTER TABLE budgets ADD COLUMN updated_by TEXT REFERENCES users(id)')
+    if 'is_template' not in columns:
+        # Cualquier proyecto puede marcarse como plantilla para crear otros a partir de él.
+        connection.execute('ALTER TABLE budgets ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0')
+    if 'price_snapshot_json' not in columns:
+        # Foto de precios de los presupuestos Aprobado / Enviado / Cerrado.
+        connection.execute('ALTER TABLE budgets ADD COLUMN price_snapshot_json TEXT')
     connection.execute('CREATE INDEX IF NOT EXISTS idx_budgets_created_by ON budgets(created_by)')
     stamp = now_iso()
     connection.execute("UPDATE budgets SET created_at = ? WHERE created_at = ''", (stamp,))

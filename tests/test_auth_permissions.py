@@ -458,6 +458,31 @@ class CatalogAndApuPermissionTests(BaseCase):
         self.assertEqual(self.db_value("SELECT name FROM materials WHERE id = 'm1'"), 'Cable')
         self.assertEqual(self.db_value("SELECT count(*) FROM materials"), 1)
 
+    def test_duplicate_material_code_is_rejected_ignoring_case_and_spaces(self):
+        for code in ('MAT-001', ' mat-001 '):
+            response = self.edit('admin', lambda s: s['materials'].append({**SEED['materials'][0], 'id': 'm9', 'code': code, 'name': 'Otro'}))
+            self.assertEqual(response.status, 409, code)
+            self.assertIn('ya existe', response.body['error'])
+        self.assertEqual(self.db_value("SELECT count(*) FROM materials"), 1)
+
+    def test_duplicate_codes_inside_one_bulk_save_are_rejected_atomically(self):
+        def change(state):
+            state['materials'][0].update(price=2222)
+            state['materials'].append({**SEED['materials'][0], 'id': 'm8', 'code': 'MAT-008', 'name': 'Nuevo A'})
+            state['materials'].append({**SEED['materials'][0], 'id': 'm9', 'code': 'mat-008', 'name': 'Nuevo B'})
+        self.assertEqual(self.edit('admin', change).status, 409)
+        self.assertEqual(self.db_value("SELECT count(*) FROM materials"), 1)
+        self.assertEqual(self.db_value("SELECT price FROM materials WHERE id = 'm1'"), 1000)
+
+    def test_bulk_save_creates_and_updates_many_materials(self):
+        def change(state):
+            state['materials'][0].update(price=3333, updated='2026-12-01')
+            for n in range(2, 52):
+                state['materials'].append({**SEED['materials'][0], 'id': f'mx{n}', 'code': f'MAT-{n:03d}', 'name': f'Material {n}'})
+        self.assertEqual(self.edit('admin', change).status, 200)
+        self.assertEqual(self.db_value("SELECT count(*) FROM materials"), 51)
+        self.assertEqual(self.db_value("SELECT price FROM materials WHERE id = 'm1'"), 3333)
+
     def test_a_rejected_save_is_atomic(self):
         def change(state):
             state['materials'][0].update(price=7777)          # permitido
@@ -530,6 +555,255 @@ class CatalogAndApuPermissionTests(BaseCase):
         self.assertEqual(self.db_value('SELECT count(*) FROM materials'), 1)
 
 
+class BudgetTemplateTests(BaseCase):
+    """Cualquier proyecto existente puede marcarse como plantilla."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.edit('a', lambda s: s['budgets'].append(budget('ba1', 'PP-2026-001', 'Proyecto base'))).status, 200)
+        self.assertEqual(self.edit('b', lambda s: s['budgets'].append(budget('bb1', 'PP-2026-002', 'Proyecto de Cami'))).status, 200)
+
+    def flag(self, who, budget_id):
+        return next(b for b in self.state(who)['budgets'] if b['id'] == budget_id)['isTemplate']
+
+    def test_new_budgets_are_not_templates_by_default(self):
+        self.assertIs(self.flag('a', 'ba1'), False)
+
+    def test_owner_can_mark_and_unmark_an_existing_project_as_template(self):
+        response = self.edit('a', lambda s: next(b for b in s['budgets'] if b['id'] == 'ba1').update(isTemplate=True))
+        self.assertEqual(response.status, 200, response.body)
+        self.assertIs(self.flag('a', 'ba1'), True)
+        self.assertEqual(self.db_value("SELECT name FROM budgets WHERE id = 'ba1'"), 'Proyecto base')
+        self.assertEqual(self.db_value("SELECT count(*) FROM budget_items WHERE budget_id = 'ba1'"), 1)
+        self.assertEqual(self.edit('a', lambda s: next(b for b in s['budgets'] if b['id'] == 'ba1').update(isTemplate=False)).status, 200)
+        self.assertIs(self.flag('a', 'ba1'), False)
+
+    def test_a_budget_can_be_created_already_marked_as_template(self):
+        response = self.edit('a', lambda s: s['budgets'].append(budget('ba2', 'PP-2026-010', 'Plantilla nueva', isTemplate=True)))
+        self.assertEqual(response.status, 200, response.body)
+        self.assertIs(self.flag('a', 'ba2'), True)
+
+    def test_only_true_marks_a_template(self):
+        self.edit('a', lambda s: next(b for b in s['budgets'] if b['id'] == 'ba1').update(isTemplate='si'))
+        self.assertEqual(self.db_value("SELECT is_template FROM budgets WHERE id = 'ba1'"), 0)
+
+    def test_saving_without_the_flag_keeps_the_template(self):
+        self.edit('a', lambda s: next(b for b in s['budgets'] if b['id'] == 'ba1').update(isTemplate=True))
+        def rename(s):
+            target = next(b for b in s['budgets'] if b['id'] == 'ba1')
+            target.update(name='Renombrado')
+        self.assertEqual(self.edit('a', rename).status, 200)
+        self.assertIs(self.flag('a', 'ba1'), True)
+
+    def test_templates_respect_budget_ownership(self):
+        self.edit('b', lambda s: next(b for b in s['budgets'] if b['id'] == 'bb1').update(isTemplate=True))
+        self.assertEqual([b['id'] for b in self.state('a')['budgets']], ['ba1'])   # la plantilla de Cami no se filtra a Beto
+        own = self.state('a')
+        forged = {**budget('bb1', 'PP-2026-002', 'Proyecto de Cami'), 'isTemplate': False}
+        base = {**own, 'budgets': [*own['budgets'], {**forged, 'isTemplate': True}]}
+        self.assertEqual(self.save('a', {**own, 'budgets': [*own['budgets'], forged]}, base).status, 403)
+        self.assertEqual(self.db_value("SELECT is_template FROM budgets WHERE id = 'bb1'"), 1)
+        self.assertEqual(self.edit('admin', lambda s: next(b for b in s['budgets'] if b['id'] == 'bb1').update(isTemplate=False)).status, 200)
+        self.assertEqual(self.db_value("SELECT is_template FROM budgets WHERE id = 'bb1'"), 0)
+
+
+class FrozenBudgetTests(BaseCase):
+    """Aprobado / Enviado / Cerrado congelan los precios; Borrador / Preliminar / En revision usan los actuales."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.edit('a', lambda s: s['budgets'].append(budget('ba1', 'PP-2026-001'))).status, 200)
+
+    def mine(self, who='a'):
+        return next(b for b in self.state(who)['budgets'] if b['id'] == 'ba1')
+
+    def set_status(self, status, who='a'):
+        return self.edit(who, lambda s: next(b for b in s['budgets'] if b['id'] == 'ba1').update(status=status))
+
+    def change_cable_price(self, price):
+        response = self.edit('admin', lambda s: s['materials'][0].update(price=price))
+        self.assertEqual(response.status, 200, response.body)
+
+    def snapshot_price(self):
+        return self.mine()['priceSnapshot']['materials'][0]['price']
+
+    def test_draft_budgets_have_no_snapshot(self):
+        self.assertIsNone(self.mine()['priceSnapshot'])
+
+    def test_approving_freezes_the_prices_used_by_the_budget(self):
+        self.assertEqual(self.set_status('Aprobado').status, 200)
+        snapshot = self.mine()['priceSnapshot']
+        self.assertEqual([a['id'] for a in snapshot['substations']], ['s1'])
+        self.assertEqual(snapshot['substations'][0]['resources'][0]['qty'], 2)
+        self.assertEqual(snapshot['materials'][0]['price'], 1000)
+        self.assertEqual([r['id'] for r in snapshot['labor']], ['l1'])
+        self.assertEqual(snapshot['equipment'], [])
+        self.change_cable_price(5000)
+        self.assertEqual(self.snapshot_price(), 1000)
+        self.assertEqual(self.state('a')['materials'][0]['price'], 5000)
+
+    def test_moving_between_frozen_states_keeps_the_original_snapshot(self):
+        self.set_status('Aprobado')
+        self.change_cable_price(5000)
+        for status in ('Enviado', 'Cerrado'):
+            self.assertEqual(self.set_status(status).status, 200)
+            self.assertEqual(self.snapshot_price(), 1000)
+
+    def test_back_to_draft_uses_current_prices_and_new_approval_takes_new_snapshot(self):
+        self.set_status('Aprobado')
+        self.change_cable_price(5000)
+        self.assertEqual(self.set_status('En revision').status, 200)
+        self.assertIsNone(self.mine()['priceSnapshot'])
+        self.assertEqual(self.set_status('Aprobado').status, 200)
+        self.assertEqual(self.snapshot_price(), 5000)
+
+    def test_frozen_budget_cannot_be_edited(self):
+        self.set_status('Aprobado')
+        self.assertEqual(self.edit('a', lambda s: next(b for b in s['budgets'] if b['id'] == 'ba1').update(admin=30)).status, 409)
+        self.assertEqual(self.edit('a', lambda s: next(b for b in s['budgets'] if b['id'] == 'ba1')['lines'][0].update(qty=9)).status, 409)
+        self.assertEqual(self.edit('admin', lambda s: next(b for b in s['budgets'] if b['id'] == 'ba1').update(name='Otro')).status, 409)
+        self.assertEqual(self.db_value("SELECT admin FROM budgets WHERE id = 'ba1'"), 15)
+        self.assertEqual(self.db_value("SELECT quantity FROM budget_items WHERE budget_id = 'ba1'"), 1)
+        self.assertEqual(self.edit('a', lambda s: next(b for b in s['budgets'] if b['id'] == 'ba1').update(isTemplate=True)).status, 200)
+
+    def test_editing_and_approving_in_one_step_freezes_the_new_content(self):
+        def edit(s):
+            target = next(b for b in s['budgets'] if b['id'] == 'ba1')
+            target.update(status='Aprobado', admin=20)
+            target['lines'][0]['qty'] = 3
+        self.assertEqual(self.edit('a', edit).status, 200)
+        self.assertEqual(self.db_value("SELECT admin FROM budgets WHERE id = 'ba1'"), 20)
+        self.assertIsNotNone(self.mine()['priceSnapshot'])
+
+    def test_snapshot_cannot_be_forged_by_the_client(self):
+        self.set_status('Aprobado')
+        response = self.edit('a', lambda s: next(b for b in s['budgets'] if b['id'] == 'ba1')['priceSnapshot']['materials'][0].update(price=1))
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.snapshot_price(), 1000)
+
+    def test_budget_created_as_approved_is_frozen(self):
+        self.assertEqual(self.edit('a', lambda s: s['budgets'].append(budget('ba2', 'PP-2026-002', status='Enviado'))).status, 200)
+        self.assertIsNotNone(next(b for b in self.state('a')['budgets'] if b['id'] == 'ba2')['priceSnapshot'])
+
+
+class BudgetHistoryTests(BaseCase):
+    """Cada presupuesto guarda quién cambió qué y cuándo."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.edit('a', lambda s: s['budgets'].append(budget('ba1', 'PP-2026-001'))).status, 200)
+
+    def history(self, who='a', budget_id='ba1'):
+        return call('GET', f'/api/budgets/{budget_id}/history', token=self.tokens[who])
+
+    def entries(self, who='a'):
+        response = self.history(who)
+        self.assertEqual(response.status, 200, response.body)
+        return response.body
+
+    def change(self, mutate, who='a'):
+        response = self.edit(who, lambda s: mutate(next(b for b in s['budgets'] if b['id'] == 'ba1')))
+        self.assertEqual(response.status, 200, response.body)
+
+    def test_creation_is_recorded_with_its_author(self):
+        [entry] = self.entries()
+        self.assertEqual((entry['action'], entry['userName'], entry['userId']), ('create', 'Beto Presupuestos', self.budget_a['id']))
+        self.assertEqual(entry['changes'][0]['type'], 'created')
+        self.assertEqual(entry['changes'][0]['lines'], 1)
+        self.assertTrue(entry['at'])
+
+    def test_field_and_percentage_changes_keep_old_and_new_values(self):
+        self.change(lambda b: b.update(admin=20, name='Nuevo nombre'))
+        latest = self.entries()[0]
+        self.assertEqual(latest['action'], 'update')
+        fields = {c['field']: (c['from'], c['to']) for c in latest['changes'] if c['type'] == 'field'}
+        self.assertEqual(fields, {'admin': (15, 20), 'name': ('Proyecto', 'Nuevo nombre')})
+
+    def test_quantity_and_apu_changes_are_recorded(self):
+        self.edit('admin', lambda s: s['substations'].append({**SEED['substations'][0], 'id': 's2', 'code': 'SUB-002', 'name': 'Prueba'}))
+        def edit(b):
+            b['lines'][0]['qty'] = 4
+            b['lines'].append({'kind': 'substations', 'activityId': 's2', 'qty': 2})
+        self.change(edit)
+        lines = {c['activityId']: c for c in self.entries()[0]['changes'] if c['type'] == 'line'}
+        self.assertEqual((lines['s1']['change'], lines['s1']['from'], lines['s1']['to'], lines['s1']['code']), ('quantity', 1, 4, 'SUB-001'))
+        self.assertEqual((lines['s2']['change'], lines['s2']['to']), ('added', 2))
+        self.change(lambda b: b.update(lines=[line for line in b['lines'] if line['activityId'] != 's1']))
+        [removed] = [c for c in self.entries()[0]['changes'] if c['type'] == 'line']
+        self.assertEqual((removed['change'], removed['activityId'], removed['from']), ('removed', 's1', 4))
+
+    def test_status_changes_record_price_freezing(self):
+        self.change(lambda b: b.update(status='Aprobado'))
+        approved = self.entries()[0]['changes']
+        self.assertIn({'type': 'field', 'field': 'status', 'from': 'Borrador', 'to': 'Aprobado'}, approved)
+        self.assertIn({'type': 'prices', 'change': 'frozen'}, approved)
+        self.change(lambda b: b.update(status='Enviado'))
+        self.assertNotIn('prices', [c['type'] for c in self.entries()[0]['changes']])
+        self.change(lambda b: b.update(status='Borrador'))
+        self.assertIn({'type': 'prices', 'change': 'unfrozen'}, self.entries()[0]['changes'])
+        self.assertEqual(len(self.entries()), 4)
+
+    def test_template_flag_and_other_users_edits_are_recorded(self):
+        self.change(lambda b: b.update(isTemplate=True))
+        self.assertIn({'type': 'field', 'field': 'isTemplate', 'from': False, 'to': True}, self.entries()[0]['changes'])
+        self.change(lambda b: b.update(tax=10), who='admin')
+        self.assertEqual(self.entries()[0]['userName'], 'Ana Admin')
+
+    def test_saves_without_real_changes_and_rejected_saves_leave_no_entry(self):
+        self.change(lambda b: None)
+        self.change(lambda b: b.update(status='Aprobado'))
+        before = len(self.entries())
+        self.assertEqual(self.edit('a', lambda s: s['budgets'][0].update(admin=40)).status, 409)
+        self.assertEqual(len(self.entries()), before)
+
+    def test_history_respects_budget_ownership(self):
+        self.assertEqual(self.history('b').status, 403)
+        self.assertEqual(self.history('prices').status, 403)
+        self.assertEqual(self.history('admin').status, 200)
+        self.assertEqual(self.history('a', 'no-existe').status, 404)
+        self.assertEqual(call('GET', '/api/budgets/ba1/history').status, 401)
+
+    def test_catalog_price_changes_are_recorded_in_budgets_that_use_the_resource(self):
+        self.assertEqual(self.edit('prices', lambda s: s['materials'][0].update(price=1500)).status, 200)
+        latest = self.entries()[0]
+        self.assertEqual(latest['userName'], 'Pedro Precios')
+        [change] = latest['changes']
+        self.assertEqual((change['type'], change['field'], change['from'], change['to'], change['code'], change['apus']),
+                         ('catalog', 'price', 1000, 1500, 'MAT-001', ['SUB-001']))
+
+    def test_unused_resources_and_frozen_budgets_get_no_catalog_entries(self):
+        self.edit('admin', lambda s: s['equipment'][0].update(rate=1))
+        self.assertEqual(len(self.entries()), 1)
+        self.change(lambda b: b.update(status='Aprobado'))
+        count = len(self.entries())
+        self.edit('admin', lambda s: s['materials'][0].update(price=9999))
+        self.assertEqual(len(self.entries()), count)
+
+    def test_apu_composition_changes_are_recorded_in_budgets_that_use_it(self):
+        def edit(s):
+            apu = s['substations'][0]
+            apu['resources'][0]['qty'] = 5
+            apu['resources'].append({'type': 'equipment', 'id': 'e1', 'qty': 1, 'performance': 4})
+        self.assertEqual(self.edit('a', edit).status, 200)
+        changes = {c['change']: c for c in self.entries()[0]['changes']}
+        self.assertEqual((changes['resource-quantity']['from'], changes['resource-quantity']['to'], changes['resource-quantity']['resource']['code']), (2, 5, 'MAT-001'))
+        self.assertEqual(changes['resource-added']['resource']['name'], 'Grua')
+        self.assertEqual(changes['resource-added']['code'], 'SUB-001')
+
+    def test_one_save_with_many_catalog_changes_makes_one_entry(self):
+        def edit(s):
+            s['materials'][0].update(price=2000)
+            s['labor'][0].update(rate=50000, name='Tecnico senior')
+        self.edit('admin', edit)
+        latest = self.entries()[0]
+        self.assertEqual(len(self.entries()), 2)
+        self.assertEqual(sorted(c['field'] for c in latest['changes']), ['name', 'price', 'price'])
+
+    def test_deleting_a_budget_deletes_its_history(self):
+        self.assertEqual(self.edit('admin', lambda s: s['budgets'].clear()).status, 200)
+        self.assertEqual(self.db_value('SELECT count(*) FROM budget_history'), 0)
+
+
 class MigrationTests(unittest.TestCase):
     def test_existing_database_without_ownership_columns_is_migrated_with_backup(self):
         for suffix in ('', '-wal', '-shm'):
@@ -540,6 +814,7 @@ class MigrationTests(unittest.TestCase):
               date TEXT NOT NULL, status TEXT NOT NULL, admin REAL NOT NULL DEFAULT 0, contingency REAL NOT NULL DEFAULT 0,
               profit REAL NOT NULL DEFAULT 0, tax REAL NOT NULL DEFAULT 0);
             INSERT INTO budgets VALUES ('old1', 'PP-1', 'Antiguo', 'Linea', 'Bogota', '2026-01-01', 'Borrador', 1, 1, 1, 1);
+            INSERT INTO budgets VALUES ('old2', 'PP-2', 'Aprobado antiguo', 'Linea', 'Bogota', '2026-01-01', 'Aprobado', 1, 1, 1, 1);
         ''')
         connection.commit()
         connection.close()
@@ -549,6 +824,9 @@ class MigrationTests(unittest.TestCase):
         with database.connect() as connection:
             self.assertEqual(connection.execute("SELECT created_by FROM budgets WHERE id = 'old1'").fetchone()[0], None)
             self.assertTrue(connection.execute("SELECT created_at FROM budgets WHERE id = 'old1'").fetchone()[0])
+            self.assertEqual(connection.execute("SELECT is_template FROM budgets WHERE id = 'old1'").fetchone()[0], 0)
+            self.assertIsNone(connection.execute("SELECT price_snapshot_json FROM budgets WHERE id = 'old1'").fetchone()[0])
+            self.assertIsNotNone(connection.execute("SELECT price_snapshot_json FROM budgets WHERE id = 'old2'").fetchone()[0])
         admin = service.create_user('Admin', 'admin@migracion.co', PASSWORD, 'admin')
         from backend.auth import models
         with database.connect() as connection:

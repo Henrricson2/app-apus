@@ -57,6 +57,23 @@ administrador. Antes de migrar una base existente se guarda una copia en `data/b
 Los permisos se validan **en el backend** en cada petición (ver
 [`ARQUITECTURA.md`](ARQUITECTURA.md)); ocultar botones en la interfaz es solo una ayuda visual.
 
+## Carga masiva de catálogos por Excel
+
+En **Materiales** (y en Mano de obra, Equipos y Transporte):
+
+1. **Descargar Excel** baja el catálogo actual (ordenado por código) con todas sus columnas
+   (Codigo, Nombre, Categoria, Unidad, Especificacion, Marca, Precio, Proveedor, Region, Estado).
+2. Edita precios o agrega filas nuevas en Excel y guarda como `.xlsx` (o `.csv`).
+3. **Importar Excel** muestra una vista previa (nuevos, actualizados, sin cambios y errores)
+   antes de aplicar.
+
+Reglas: el **código** es la llave (si existe se actualiza, si no se crea); un código repetido
+dentro del archivo o ya existente en otro registro se rechaza sin distinguir mayúsculas; las
+celdas vacías no borran datos. En **Actualizar precios** se puede subir el libro con las cuatro
+hojas para actualizar solo precios (también lo puede hacer el Usuario de precios). También se
+acepta el archivo de **Exportar a Excel** y listas de proveedor con encabezados como
+"Código", "Descripción" y "Precio unitario".
+
 ## Pruebas
 
 ```bash
@@ -76,22 +93,20 @@ presupuestos por usuario, la protección de rutas y la migración de bases exist
   de sesión como `Secure`. `APUS_DATA_DIR` permite usar otra carpeta de datos.
 - El servidor escucha solo en `127.0.0.1`. Tras 5 intentos fallidos de login se bloquea
   temporalmente ese correo desde esa IP.
-## Publicación en GitHub Pages
+## Publicación en GitHub Pages (versión de demostración)
 
-> **Importante:** con el sistema de login la aplicación necesita el servidor Python
-> (`server.py`) para autenticar y consultar la base. GitHub Pages solo sirve archivos
-> estáticos, así que la versión publicada mostraría el login sin poder iniciar sesión.
-> Usa Pages únicamente si quieres publicar la pantalla estática, o desactiva el flujo.
+GitHub Pages solo sirve archivos estáticos: no ejecuta `server.py` ni la base SQLite.
+Por eso, cuando la app se abre desde `*.github.io` (o con `?demo` en la URL) entra en
+**modo demostración**: no pide login, se entra como administrador de demo y los datos de
+ejemplo se guardan solo en el navegador de quien la abre. Sirve para ver la interfaz y
+probar funciones (catálogos, carga/descarga Excel, APU, presupuestos), no para trabajar
+con datos reales. "Cerrar sesión" en la demo restablece los datos de ejemplo.
 
-El repositorio incluye un flujo de trabajo en
-[`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml) que publica
-automáticamente la carpeta `app/` en GitHub Pages con cada `push` a la rama `main`.
+El flujo [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml)
+publica la carpeta `app/` con cada `push` a `main` (o manualmente desde **Actions**).
 
-Para activarlo:
-
-1. Sube el proyecto a un repositorio de GitHub (rama `main`).
-2. En el repositorio: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-3. El sitio queda disponible en `https://<usuario>.github.io/<repositorio>/`.
+Para activarlo una sola vez: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+El sitio queda en `https://<usuario>.github.io/<repositorio>/`.
 
 ## Estructura
 
